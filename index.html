@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>STM32 面包板仿真实验室 — 江协科技套件版</title>
+    <link rel="stylesheet" href="css/style.css" />
+</head>
+<body>
+    <!-- ================= TOP TOOLBAR ================= -->
+    <header class="topbar">
+        <div class="topbar-left">
+            <div class="brand">
+                <span class="brand-badge">⚡</span>
+                <span>STM32 面包板仿真台</span>
+                <span class="brand-sub">江协套件版</span>
+            </div>
+            <div class="divider-v"></div>
+            <select id="preset-select" class="preset-select" title="选择江协科技配套实验案例"></select>
+        </div>
+
+        <div class="topbar-center">
+            <button id="btn-check" class="btn btn-accent" title="检测电路与代码错误 (Ctrl+Shift+B)">🩺 检测</button>
+            <button id="btn-run" class="btn btn-primary" title="编译检测并运行仿真 (Ctrl+Enter)">▶ 运行仿真</button>
+            <button id="btn-stop" class="btn btn-danger" disabled title="停止仿真">⏹ 停止</button>
+            <button id="btn-reset" class="btn" title="硬件复位 STM32">↻ 复位</button>
+            <div id="sim-status" class="status-pill">
+                <span class="status-dot"></span>
+                <span id="sim-status-text">待机</span>
+            </div>
+        </div>
+
+        <div class="topbar-right">
+            <button id="btn-undo" class="btn btn-icon" title="撤销 (Ctrl+Z)">↶</button>
+            <button id="btn-redo" class="btn btn-icon" title="重做 (Ctrl+Y)">↷</button>
+            <button id="btn-mute" class="btn btn-icon" title="蜂鸣器静音/开启">🔊</button>
+            <div class="divider-v"></div>
+            <button id="btn-export" class="btn" title="导出工程 JSON 文件">导出</button>
+            <button id="btn-import" class="btn" title="导入工程 JSON 文件">导入</button>
+            <input id="file-import" type="file" accept=".json" style="display:none" />
+        </div>
+    </header>
+
+    <!-- ================= MAIN 3-PANE WORKBENCH ================= -->
+    <main class="workbench">
+        <!-- LEFT: COMPONENT TOOLBOX -->
+        <aside class="toolbox">
+            <div class="panel-header">
+                <span>🧩 江协科技元器件库</span>
+            </div>
+            <div class="toolbox-scroll">
+                <div class="tool-group-title">操作工具</div>
+                <div class="tool-grid">
+                    <button id="tool-select" class="tool-item active" data-tool="select">
+                        <span class="tool-emoji">🖱️</span>
+                        <span class="tool-label">选择/操作</span>
+                        <span class="tool-sub">拖拽/点击器件</span>
+                    </button>
+                    <button id="tool-wire" class="tool-item" data-tool="wire">
+                        <span class="tool-emoji">🔌</span>
+                        <span class="tool-label">杜邦飞线</span>
+                        <span class="tool-sub">点击两孔连线</span>
+                    </button>
+                </div>
+
+                <div class="tool-group-title">导线颜色</div>
+                <div id="wire-colors" class="wire-colors"></div>
+
+                <div class="tool-group-title">核心控制</div>
+                <div id="palette-core" class="tool-grid"></div>
+
+                <div class="tool-group-title">基础元件</div>
+                <div id="palette-basic" class="tool-grid"></div>
+
+                <div class="tool-group-title">传感器与显示</div>
+                <div id="palette-sensor" class="tool-grid"></div>
+
+                <div class="tool-group-title">执行与通信</div>
+                <div id="palette-actuator" class="tool-grid"></div>
+            </div>
+            <div class="toolbox-footer">
+                <div><span class="kbd">R</span> 旋转元件 · <span class="kbd">Del</span> 删除选中</div>
+                <div><span class="kbd">Esc</span> 取消工具 · 滚轮缩放画布</div>
+                <div>悬停孔位高亮同列导通与电压</div>
+            </div>
+        </aside>
+
+        <!-- CENTER: INTERACTIVE BREADBOARD -->
+        <section class="center-pane">
+            <div class="canvas-toolbar">
+                <div class="ct-group">
+                    <button id="btn-zoom-out" class="ct-btn" title="缩小">−</button>
+                    <span id="zoom-label" style="min-width:42px;text-align:center;font-weight:600;">100%</span>
+                    <button id="btn-zoom-in" class="ct-btn" title="放大">+</button>
+                    <button id="btn-fit" class="ct-btn" title="居中适应窗口">适应画布</button>
+                    <button id="btn-clear-wires" class="ct-btn" title="仅清空导线">清空导线</button>
+                </div>
+                <div id="canvas-mode-hint" class="canvas-mode-hint">悬停孔位查看连通性，点击器件选中或互动</div>
+            </div>
+
+            <div id="canvas-stage" class="canvas-stage">
+                <div id="short-banner" class="short-banner hidden">⚠️ 检测到电源短路！请检查高亮连线</div>
+
+                <svg id="breadboard-svg" xmlns="http://www.w3.org/2000/svg">
+                    <defs>
+                        <filter id="glow-soft" x="-50%" y="-50%" width="200%" height="200%">
+                            <feGaussianBlur stdDeviation="4" result="blur" />
+                            <feMerge>
+                                <feMergeNode in="blur" />
+                                <feMergeNode in="SourceGraphic" />
+                            </feMerge>
+                        </filter>
+                        <filter id="shadow-board" x="-10%" y="-10%" width="120%" height="120%">
+                            <feDropShadow dx="0" dy="8" stdDeviation="8" flood-color="#0f172a" flood-opacity="0.22" />
+                        </filter>
+                        <linearGradient id="pcb-blue" x1="0" y1="0" x2="1" y2="1">
+                            <stop offset="0%" stop-color="#15489c" />
+                            <stop offset="100%" stop-color="#0c2d68" />
+                        </linearGradient>
+                        <linearGradient id="board-body" x1="0" y1="0" x2="0" y2="1">
+                            <stop offset="0%" stop-color="#fbfbfa" />
+                            <stop offset="100%" stop-color="#efede6" />
+                        </linearGradient>
+                        <linearGradient id="metal-usb" x1="0" y1="0" x2="0" y2="1">
+                            <stop offset="0%" stop-color="#e2e8f0" />
+                            <stop offset="50%" stop-color="#94a3b8" />
+                            <stop offset="100%" stop-color="#cbd5e1" />
+                        </linearGradient>
+                    </defs>
+                    <g id="viewport-group">
+                        <g id="layer-board"></g>
+                        <g id="layer-highlights"></g>
+                        <g id="layer-components"></g>
+                        <g id="layer-wires"></g>
+                        <g id="layer-preview"></g>
+                        <g id="layer-holes-hit"></g>
+                    </g>
+                </svg>
+
+                <div id="hole-tooltip" class="hole-tooltip hidden"></div>
+                <div id="inspector-bar" class="inspector-bar hidden"></div>
+            </div>
+        </section>
+
+        <div id="v-splitter" class="v-splitter" title="拖拽调整代码区宽度"></div>
+
+        <!-- RIGHT: CODE EDITOR & CONSOLES -->
+        <aside id="right-pane" class="right-pane">
+            <section class="editor-section">
+                <div class="panel-header">
+                    <span>💻 main.c — STM32F10x 标准外设库</span>
+                    <div class="editor-header-meta">
+                        <span id="editor-cursor">Ln 1, Col 1</span>
+                    </div>
+                </div>
+                <div class="editor-container">
+                    <div id="editor-gutter" class="editor-gutter"></div>
+                    <div class="editor-stack">
+                        <pre id="editor-highlight" class="editor-highlight" aria-hidden="true"></pre>
+                        <textarea id="editor-textarea" class="editor-textarea" spellcheck="false" autocomplete="off" autocapitalize="off"></textarea>
+                    </div>
+                </div>
+            </section>
+
+            <section class="console-section">
+                <div class="tab-bar">
+                    <button class="tab-btn active" data-tab="diag">
+                        🩺 检测诊断 <span id="badge-diag" class="tab-badge ok">0</span>
+                    </button>
+                    <button class="tab-btn" data-tab="pins">
+                        📊 引脚状态
+                    </button>
+                    <button class="tab-btn" data-tab="serial">
+                        💬 串口监视器
+                    </button>
+                    <button class="tab-btn" data-tab="guide">
+                        📖 接线指导
+                    </button>
+                </div>
+
+                <div id="tab-diag" class="tab-body active">
+                    <div id="diag-list" class="diag-list"></div>
+                </div>
+
+                <div id="tab-pins" class="tab-body">
+                    <table class="pin-table">
+                        <thead>
+                            <tr>
+                                <th>引脚</th>
+                                <th>模式</th>
+                                <th>电平/参数</th>
+                                <th>电压</th>
+                                <th>连接外设</th>
+                            </tr>
+                        </thead>
+                        <tbody id="pin-table-body"></tbody>
+                    </table>
+                </div>
+
+                <div id="tab-serial" class="tab-body serial-pane">
+                    <div id="serial-output" class="serial-output"></div>
+                    <div class="serial-input-bar">
+                        <input id="serial-input" type="text" placeholder="输入发送给 USART1 的内容 (如 LED_ON / LED_OFF)..." />
+                        <label style="font-size:11px;display:flex;align-items:center;gap:3px;color:var(--text-muted);cursor:pointer;">
+                            <input id="serial-nl" type="checkbox" checked /> \n
+                        </label>
+                        <button id="btn-serial-send" class="btn btn-accent" style="height:28px;">发送</button>
+                        <button id="btn-serial-clear" class="btn" style="height:28px;">清空</button>
+                    </div>
+                </div>
+
+                <div id="tab-guide" class="tab-body">
+                    <div id="guide-content"></div>
+                </div>
+            </section>
+        </aside>
+    </main>
+
+    <div id="toast-container" class="toast-container"></div>
+
+    <!-- Self-test modal (only shown with ?selftest=1) -->
+    <div id="selftest-modal" class="modal-backdrop hidden">
+        <div class="modal-card">
+            <div class="modal-header">
+                <span id="selftest-title">自动化自检报告</span>
+                <button id="selftest-close" class="btn" style="height:26px;">关闭</button>
+            </div>
+            <div id="selftest-body" class="modal-body"></div>
+        </div>
+    </div>
+
+    <script defer src="js/oled_font.js"></script>
+    <script defer src="js/breadboard.js"></script>
+    <script defer src="js/components.js"></script>
+    <script defer src="js/netlist.js"></script>
+    <script defer src="js/stm32_runtime.js"></script>
+    <script defer src="js/presets.js"></script>
+    <script defer src="js/state.js"></script>
+    <script defer src="js/canvas_ui.js"></script>
+    <script defer src="js/code_editor.js"></script>
+    <script defer src="js/main.js"></script>
+</body>
+</html>

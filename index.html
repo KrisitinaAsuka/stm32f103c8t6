@@ -1192,7 +1192,7 @@ button, select, input, textarea {
     .right-pane { width: 375px; }
 }
 
-</style>
+    </style>
 </head>
 <body>
     <!-- ================= TOP TOOLBAR ================= -->
@@ -1281,6 +1281,8 @@ button, select, input, textarea {
                     <span id="zoom-label" style="min-width:42px;text-align:center;font-weight:600;">100%</span>
                     <button id="btn-zoom-in" class="ct-btn" title="放大">+</button>
                     <button id="btn-fit" class="ct-btn" title="居中适应窗口">适应画布</button>
+                    <button id="btn-add-board" class="ct-btn" title="新增一块 MB-102 面包板（最多3块）">➕ 添加面包板</button>
+                    <button id="btn-remove-board" class="ct-btn" disabled title="移除最下方副面包板">➖ 移除副板</button>
                     <button id="btn-clear-wires" class="ct-btn" title="仅清空导线">清空导线</button>
                 </div>
                 <div id="canvas-mode-hint" class="canvas-mode-hint">悬停孔位查看连通性，点击器件选中或互动</div>
@@ -1417,7 +1419,7 @@ button, select, input, textarea {
         </div>
     </div>
 
-    <script>
+<script>
 (function (global) {
     'use strict';
 
@@ -1530,7 +1532,7 @@ button, select, input, textarea {
 })(window);
 
 </script>
-    <script>
+<script>
 (function (global) {
     'use strict';
 
@@ -1538,8 +1540,9 @@ button, select, input, textarea {
 
     /**
      * MB-102 830-hole breadboard geometry and electrical connectivity.
+     * Supports 1..3 stacked breadboards with full cross-board DuPont wiring.
      * Pitch P = 18px (represents 0.1" = 2.54mm).
-     * Center trench spans rows e (yIdx=4) to f (yIdx=7), so c (2) to g (8) is 6 * P = 0.6" (exact Blue Pill width!).
+     * Center trench spans rows e (yIdx=4) to f (yIdx=7), so c (2) to g (8) is 6 * P = 0.6".
      */
     const PITCH = 18;
     const COLS = 63;
@@ -1564,13 +1567,26 @@ button, select, input, textarea {
     // Canvas origin inside SVG viewBox (leaves generous room above for OLED/modules and below for sensors/motors)
     const ORIGIN_X = 76;
     const ORIGIN_Y = 212;
+    const BOARD_PITCH_Y = 580;
+    const MAX_BOARDS = 3;
     const VIEW_WIDTH = ORIGIN_X + (COLS - 1) * PITCH + 76;
-    const VIEW_HEIGHT = ORIGIN_Y + 14.2 * PITCH + 215;
 
-    // Precompute all hole coordinates and strip mappings
-    const HOLES = Object.create(null);
-    const HOLE_LIST = [];
-    const STRIPS = Object.create(null);
+    let boardCount = 1;
+    let VIEW_HEIGHT = ORIGIN_Y + 14.2 * PITCH + 215;
+    let HOLES = Object.create(null);
+    let HOLE_LIST = [];
+    let STRIPS = Object.create(null);
+    let BOARD_RECTS = [];
+
+    function boardPrefix(boardIdx) {
+        const b = Math.max(0, Math.floor(boardIdx || 0));
+        return b === 0 ? '' : `B${b}:`;
+    }
+
+    function getBoardOriginY(boardIdx) {
+        const b = Math.max(0, Math.floor(boardIdx || 0));
+        return ORIGIN_Y + b * BOARD_PITCH_Y;
+    }
 
     function registerHole(holeId, x, y, stripId, meta) {
         const info = Object.assign({ id: holeId, x, y, stripId }, meta);
@@ -1580,43 +1596,92 @@ button, select, input, textarea {
         STRIPS[stripId].push(holeId);
     }
 
-    // Main terminal strips (63 x 10 = 630 holes)
-    for (let c = 1; c <= COLS; c++) {
-        const x = ORIGIN_X + (c - 1) * PITCH;
-        for (const r of MAIN_ROWS) {
-            const y = ORIGIN_Y + ROW_Y_IDX[r] * PITCH;
-            const stripId = ROW_Y_IDX[r] <= 4 ? `STRIP_T_${c}` : `STRIP_B_${c}`;
-            registerHole(`C${c}-${r}`, x, y, stripId, { kind: 'main', col: c, row: r });
-        }
-    }
+    function buildGeometry() {
+        HOLES = Object.create(null);
+        HOLE_LIST = [];
+        STRIPS = Object.create(null);
+        BOARD_RECTS = [];
 
-    // Power rails (4 x 50 = 200 holes)
-    for (const rail of RAIL_DEFS) {
-        const y = ORIGIN_Y + rail.yIdx * PITCH;
-        let idx = 1;
-        for (const startCol of RAIL_GROUP_START_COLS) {
-            for (let k = 0; k < 5; k++) {
-                const col = startCol + k;
-                const x = ORIGIN_X + (col - 1) * PITCH;
-                const holeId = `${rail.id}-${idx}`;
-                registerHole(holeId, x, y, `RAIL_${rail.id}`, {
-                    kind: 'rail',
-                    rail: rail.id,
-                    index: idx,
-                    approxCol: col
-                });
-                idx++;
+        for (let b = 0; b < boardCount; b++) {
+            const pfx = boardPrefix(b);
+            const oy = getBoardOriginY(b);
+
+            BOARD_RECTS.push({
+                board: b,
+                originY: oy,
+                x: ORIGIN_X - 42,
+                y: oy - 4.25 * PITCH,
+                w: (COLS - 1) * PITCH + 84,
+                h: 19.5 * PITCH
+            });
+
+            // Main terminal strips (63 x 10 = 630 holes per board)
+            for (let c = 1; c <= COLS; c++) {
+                const x = ORIGIN_X + (c - 1) * PITCH;
+                for (const r of MAIN_ROWS) {
+                    const y = oy + ROW_Y_IDX[r] * PITCH;
+                    const stripId = `${pfx}${ROW_Y_IDX[r] <= 4 ? `STRIP_T_${c}` : `STRIP_B_${c}`}`;
+                    registerHole(`${pfx}C${c}-${r}`, x, y, stripId, {
+                        kind: 'main',
+                        board: b,
+                        col: c,
+                        row: r
+                    });
+                }
+            }
+
+            // Power rails (4 x 50 = 200 holes per board)
+            for (const rail of RAIL_DEFS) {
+                const y = oy + rail.yIdx * PITCH;
+                let idx = 1;
+                for (const startCol of RAIL_GROUP_START_COLS) {
+                    for (let k = 0; k < 5; k++) {
+                        const col = startCol + k;
+                        const x = ORIGIN_X + (col - 1) * PITCH;
+                        const holeId = `${pfx}${rail.id}-${idx}`;
+                        registerHole(holeId, x, y, `${pfx}RAIL_${rail.id}`, {
+                            kind: 'rail',
+                            board: b,
+                            rail: rail.id,
+                            index: idx,
+                            approxCol: col
+                        });
+                        idx++;
+                    }
+                }
             }
         }
+
+        VIEW_HEIGHT = getBoardOriginY(boardCount - 1) + 14.2 * PITCH + 215;
+
+        if (NS.Breadboard) {
+            NS.Breadboard.VIEW_HEIGHT = VIEW_HEIGHT;
+            NS.Breadboard.BOARD_RECT = BOARD_RECTS[0];
+            NS.Breadboard.BOARD_RECTS = BOARD_RECTS;
+            NS.Breadboard.HOLES = HOLES;
+            NS.Breadboard.HOLE_LIST = HOLE_LIST;
+            NS.Breadboard.STRIPS = STRIPS;
+        }
     }
 
-    // Board visual bounds
-    const BOARD_RECT = {
-        x: ORIGIN_X - 42,
-        y: ORIGIN_Y - 4.25 * PITCH,
-        w: (COLS - 1) * PITCH + 84,
-        h: 19.5 * PITCH
-    };
+    function setBoardCount(n) {
+        const clamped = Math.max(1, Math.min(MAX_BOARDS, Math.floor(Number(n) || 1)));
+        boardCount = clamped;
+        buildGeometry();
+        return boardCount;
+    }
+
+    function getBoardCount() {
+        return boardCount;
+    }
+
+    function getBoardRects() {
+        return BOARD_RECTS;
+    }
+
+    function getViewHeight() {
+        return VIEW_HEIGHT;
+    }
 
     function holeToXY(holeId) {
         const h = HOLES[holeId];
@@ -1657,7 +1722,12 @@ button, select, input, textarea {
                 best = h;
             }
         }
-        return best ? { id: best.id, col: best.col, row: best.row } : null;
+        return best ? { id: best.id, board: best.board, col: best.col, row: best.row } : null;
+    }
+
+    function getHoleBoard(holeId) {
+        const m = /^B(\d+):/.exec(String(holeId || ''));
+        return m ? parseInt(m[1], 10) : 0;
     }
 
     function getStripId(holeId) {
@@ -1671,41 +1741,52 @@ button, select, input, textarea {
     }
 
     function parseMainHole(holeId) {
-        const m = /^C(\d+)-([a-j])$/.exec(String(holeId || ''));
+        const m = /^(?:B(\d+):)?C(\d+)-([a-j])$/.exec(String(holeId || ''));
         if (!m) return null;
-        const col = parseInt(m[1], 10);
-        if (col < 1 || col > COLS) return null;
-        return { col, row: m[2] };
+        const board = m[1] ? parseInt(m[1], 10) : 0;
+        const col = parseInt(m[2], 10);
+        if (col < 1 || col > COLS || board < 0 || board >= boardCount) return null;
+        return { board, col, row: m[3] };
     }
 
-    function makeMainHole(col, row) {
+    function makeMainHole(col, row, boardIdx) {
         if (col < 1 || col > COLS) return null;
         if (!ROW_Y_IDX.hasOwnProperty(row)) return null;
-        return `C${col}-${row}`;
+        const b = Math.max(0, Math.floor(boardIdx || 0));
+        return `${boardPrefix(b)}C${col}-${row}`;
     }
 
     /**
      * Offset a main hole by (dCol, dRow) where dRow is index in MAIN_ROWS ('a'..'j' => 0..9).
      */
-    function offsetMainHole(col, row, dCol, dRow) {
+    function offsetMainHole(col, row, dCol, dRow, boardIdx) {
         const rIdx = MAIN_ROWS.indexOf(row);
         if (rIdx === -1) return null;
         const nc = col + dCol;
         const nr = rIdx + dRow;
         if (nc < 1 || nc > COLS || nr < 0 || nr >= MAIN_ROWS.length) return null;
-        return `C${nc}-${MAIN_ROWS[nr]}`;
+        return makeMainHole(nc, MAIN_ROWS[nr], boardIdx);
     }
 
     function describeStrip(stripId) {
         if (!stripId) return '';
-        if (stripId === 'RAIL_TP') return '上正电源轨 (+)';
-        if (stripId === 'RAIL_TN') return '上负电源轨 (-/GND)';
-        if (stripId === 'RAIL_BP') return '下正电源轨 (+)';
-        if (stripId === 'RAIL_BN') return '下负电源轨 (-/GND)';
-        const m = /^STRIP_([TB])_(\d+)$/.exec(stripId);
-        if (m) return `第${m[2]}列 ${m[1] === 'T' ? '上排(a-e)' : '下排(f-j)'}`;
+        let bLabel = '';
+        let s = stripId;
+        const bm = /^B(\d+):(.*)$/.exec(stripId);
+        if (bm) {
+            bLabel = `[板${parseInt(bm[1], 10) + 1}] `;
+            s = bm[2];
+        }
+        if (s === 'RAIL_TP') return bLabel + '上正电源轨 (+)';
+        if (s === 'RAIL_TN') return bLabel + '上负电源轨 (-/GND)';
+        if (s === 'RAIL_BP') return bLabel + '下正电源轨 (+)';
+        if (s === 'RAIL_BN') return bLabel + '下负电源轨 (-/GND)';
+        const m = /^STRIP_([TB])_(\d+)$/.exec(s);
+        if (m) return bLabel + `第${m[2]}列 ${m[1] === 'T' ? '上排(a-e)' : '下排(f-j)'}`;
         return stripId;
     }
+
+    buildGeometry();
 
     NS.Breadboard = {
         PITCH,
@@ -1718,12 +1799,21 @@ button, select, input, textarea {
         RAIL_GROUP_START_COLS,
         ORIGIN_X,
         ORIGIN_Y,
+        BOARD_PITCH_Y,
+        MAX_BOARDS,
         VIEW_WIDTH,
         VIEW_HEIGHT,
-        BOARD_RECT,
+        BOARD_RECT: BOARD_RECTS[0],
+        BOARD_RECTS,
         HOLES,
         HOLE_LIST,
         STRIPS,
+        setBoardCount,
+        getBoardCount,
+        getBoardOriginY,
+        getBoardRects,
+        getViewHeight,
+        getHoleBoard,
         holeToXY,
         xyToNearestHole,
         xyToNearestMainHole,
@@ -1737,7 +1827,7 @@ button, select, input, textarea {
 })(window);
 
 </script>
-    <script>
+<script>
 (function (global) {
     'use strict';
 
@@ -1831,9 +1921,10 @@ button, select, input, textarea {
                 return { col: Math.max(2, Math.min(BB.COLS - 19, col)), row: 'c' };
             },
             getPins(comp) {
+                const b = comp.board || 0;
                 const pins = [];
                 BLUE_PILL_TOP_PINS.forEach((name, i) => {
-                    const hole = BB.makeMainHole(comp.col + i, 'c');
+                    const hole = BB.makeMainHole(comp.col + i, 'c', b);
                     pins.push({
                         key: `T${i}`,
                         label: name,
@@ -1844,7 +1935,7 @@ button, select, input, textarea {
                     });
                 });
                 BLUE_PILL_BOT_PINS.forEach((name, i) => {
-                    const hole = BB.makeMainHole(comp.col + i, 'g');
+                    const hole = BB.makeMainHole(comp.col + i, 'g', b);
                     pins.push({
                         key: `B${i}`,
                         label: name,
@@ -1857,9 +1948,10 @@ button, select, input, textarea {
                 return pins;
             },
             renderSVG(comp, rt, selected) {
+                const b = comp.board || 0;
                 const P = BB.PITCH;
-                const p0 = BB.holeToXY(BB.makeMainHole(comp.col, 'c'));
-                const p1 = BB.holeToXY(BB.makeMainHole(comp.col + 19, 'g'));
+                const p0 = BB.holeToXY(BB.makeMainHole(comp.col, 'c', b));
+                const p1 = BB.holeToXY(BB.makeMainHole(comp.col + 19, 'g', b));
                 if (!p0 || !p1) return '';
                 const x = p0.x - P * 0.55;
                 const y = p0.y - P * 0.65;
@@ -1960,10 +2052,11 @@ button, select, input, textarea {
                 return { col: Math.max(minC, Math.min(maxC, col)), row };
             },
             getPins(comp) {
+                const b = comp.board || 0;
                 const r = (comp.rot || 0) % 4;
                 const offsets = [[1, 0], [0, 1], [-1, 0], [0, -1]][r];
-                const hA = BB.makeMainHole(comp.col, comp.row);
-                const hK = BB.offsetMainHole(comp.col, comp.row, offsets[0], offsets[1]);
+                const hA = BB.makeMainHole(comp.col, comp.row, b);
+                const hK = BB.offsetMainHole(comp.col, comp.row, offsets[0], offsets[1], b);
                 return [
                     { key: 'A', label: 'A(+)', hole: hA, info: 'LED 正极 (长脚)' },
                     { key: 'K', label: 'K(-)', hole: hK, info: 'LED 负极 (短脚/平边)' }
@@ -2018,12 +2111,13 @@ button, select, input, textarea {
                 return { col: Math.max(1, Math.min(BB.COLS, col)), row };
             },
             getPins(comp) {
+                const b = comp.board || 0;
                 const span = (comp.props && comp.props.span) || 3;
                 const r = (comp.rot || 0) % 2;
-                const h1 = BB.makeMainHole(comp.col, comp.row);
+                const h1 = BB.makeMainHole(comp.col, comp.row, b);
                 const h2 = r === 0
-                    ? BB.offsetMainHole(comp.col, comp.row, span, 0)
-                    : BB.offsetMainHole(comp.col, comp.row, 0, span);
+                    ? BB.offsetMainHole(comp.col, comp.row, span, 0, b)
+                    : BB.offsetMainHole(comp.col, comp.row, 0, span, b);
                 return [
                     { key: 'P1', label: '1', hole: h1, info: '电阻引脚 1' },
                     { key: 'P2', label: '2', hole: h2, info: '电阻引脚 2' }
@@ -2071,9 +2165,10 @@ button, select, input, textarea {
                 return { col: Math.max(1, Math.min(BB.COLS - 2, col)), row };
             },
             getPins(comp) {
+                const b = comp.board || 0;
                 return [
-                    { key: 'P1', label: '1', hole: BB.makeMainHole(comp.col, comp.row), info: '按键引脚 1' },
-                    { key: 'P2', label: '2', hole: BB.offsetMainHole(comp.col, comp.row, 2, 0), info: '按键引脚 2' }
+                    { key: 'P1', label: '1', hole: BB.makeMainHole(comp.col, comp.row, b), info: '按键引脚 1' },
+                    { key: 'P2', label: '2', hole: BB.offsetMainHole(comp.col, comp.row, 2, 0, b), info: '按键引脚 2' }
                 ];
             },
             renderSVG(comp, rt) {
@@ -2114,23 +2209,26 @@ button, select, input, textarea {
                 return { col: Math.max(2, Math.min(BB.COLS - 4, col)), row: 'a' };
             },
             getPins(comp) {
+                const b = comp.board || 0;
                 const labels = ['GND', 'VCC', 'SCL', 'SDA'];
                 const infos = ['OLED 地 (0V)', 'OLED 电源 (3.3V~5V)', 'I2C 时钟 (默认PB8)', 'I2C 数据 (默认PB9)'];
                 return labels.map((lbl, i) => ({
                     key: lbl,
                     label: lbl,
-                    hole: BB.makeMainHole(comp.col + i, 'a'),
+                    hole: BB.makeMainHole(comp.col + i, 'a', b),
                     info: infos[i]
                 }));
             },
             renderSVG(comp, rt) {
-                const p0 = BB.holeToXY(BB.makeMainHole(comp.col, 'a'));
+                const b = comp.board || 0;
+                const oy = BB.getBoardOriginY(b);
+                const p0 = BB.holeToXY(BB.makeMainHole(comp.col, 'a', b));
                 if (!p0) return '';
                 const P = BB.PITCH;
                 const w = 136;
                 const h = 94;
                 const x = p0.x + 1.5 * P - w / 2;
-                const y = BB.ORIGIN_Y - 4.25 * P - h - 18;
+                const y = oy - 4.25 * P - h - 18;
                 const powered = !!(rt && rt.powered);
                 const connected = !!(rt && rt.connected);
 
@@ -2176,16 +2274,19 @@ button, select, input, textarea {
                 return { col: Math.max(2, Math.min(BB.COLS - 3, col)), row: r };
             },
             getPins(comp) {
+                const b = comp.board || 0;
                 const row = comp.row === 'j' ? 'j' : 'a';
                 return [
-                    { key: 'VCC', label: 'VCC', hole: BB.makeMainHole(comp.col, row), info: '电源正 (3.3V)' },
-                    { key: 'GND', label: 'GND', hole: BB.makeMainHole(comp.col + 1, row), info: '电源地 (0V)' },
-                    { key: 'IO',  label: 'I/O', hole: BB.makeMainHole(comp.col + 2, row), info: '触发脚 (低电平发声)' }
+                    { key: 'VCC', label: 'VCC', hole: BB.makeMainHole(comp.col, row, b), info: '电源正 (3.3V)' },
+                    { key: 'GND', label: 'GND', hole: BB.makeMainHole(comp.col + 1, row, b), info: '电源地 (0V)' },
+                    { key: 'IO',  label: 'I/O', hole: BB.makeMainHole(comp.col + 2, row, b), info: '触发脚 (低电平发声)' }
                 ];
             },
             renderSVG(comp, rt) {
+                const b = comp.board || 0;
+                const oy = BB.getBoardOriginY(b);
                 const row = comp.row === 'j' ? 'j' : 'a';
-                const p0 = BB.holeToXY(BB.makeMainHole(comp.col, row));
+                const p0 = BB.holeToXY(BB.makeMainHole(comp.col, row, b));
                 if (!p0) return '';
                 const P = BB.PITCH;
                 const w = 66;
@@ -2193,8 +2294,8 @@ button, select, input, textarea {
                 const isTop = row === 'a';
                 const x = p0.x + P - w / 2;
                 const y = isTop
-                    ? (BB.ORIGIN_Y - 4.25 * P - h - 18)
-                    : (BB.ORIGIN_Y + 15.25 * P + 18);
+                    ? (oy - 4.25 * P - h - 18)
+                    : (oy + 15.25 * P + 18);
                 const active = !!(rt && rt.active);
 
                 let pinsHtml = '';
@@ -2238,17 +2339,20 @@ button, select, input, textarea {
                 return { col: Math.max(2, Math.min(BB.COLS - 4, col)), row: r };
             },
             getPins(comp) {
+                const b = comp.board || 0;
                 const row = comp.row === 'j' ? 'j' : 'a';
                 return [
-                    { key: 'VCC', label: 'VCC', hole: BB.makeMainHole(comp.col, row), info: '电源正 (3.3V)' },
-                    { key: 'GND', label: 'GND', hole: BB.makeMainHole(comp.col + 1, row), info: '电源地 (0V)' },
-                    { key: 'DO',  label: 'DO',  hole: BB.makeMainHole(comp.col + 2, row), info: '数字输出 (亮=低,暗=高)' },
-                    { key: 'AO',  label: 'AO',  hole: BB.makeMainHole(comp.col + 3, row), info: '模拟电压输出' }
+                    { key: 'VCC', label: 'VCC', hole: BB.makeMainHole(comp.col, row, b), info: '电源正 (3.3V)' },
+                    { key: 'GND', label: 'GND', hole: BB.makeMainHole(comp.col + 1, row, b), info: '电源地 (0V)' },
+                    { key: 'DO',  label: 'DO',  hole: BB.makeMainHole(comp.col + 2, row, b), info: '数字输出 (亮=低,暗=高)' },
+                    { key: 'AO',  label: 'AO',  hole: BB.makeMainHole(comp.col + 3, row, b), info: '模拟电压输出' }
                 ];
             },
             renderSVG(comp, rt) {
+                const b = comp.board || 0;
+                const oy = BB.getBoardOriginY(b);
                 const row = comp.row === 'j' ? 'j' : 'a';
-                const p0 = BB.holeToXY(BB.makeMainHole(comp.col, row));
+                const p0 = BB.holeToXY(BB.makeMainHole(comp.col, row, b));
                 if (!p0) return '';
                 const P = BB.PITCH;
                 const w = 86;
@@ -2256,8 +2360,8 @@ button, select, input, textarea {
                 const isTop = row === 'a';
                 const x = p0.x + 1.5 * P - w / 2;
                 const y = isTop
-                    ? (BB.ORIGIN_Y - 4.25 * P - h - 18)
-                    : (BB.ORIGIN_Y + 15.25 * P + 18);
+                    ? (oy - 4.25 * P - h - 18)
+                    : (oy + 15.25 * P + 18);
                 const light = Math.round(comp.props?.light ?? 72);
                 const isBright = light >= 50;
                 const powered = !!(rt && rt.powered);
@@ -2313,16 +2417,19 @@ button, select, input, textarea {
                 return { col: Math.max(2, Math.min(BB.COLS - 3, col)), row: r };
             },
             getPins(comp) {
+                const b = comp.board || 0;
                 const row = comp.row === 'a' ? 'a' : 'j';
                 return [
-                    { key: 'VCC', label: 'VCC', hole: BB.makeMainHole(comp.col, row), info: '电源正 (3.3V)' },
-                    { key: 'GND', label: 'GND', hole: BB.makeMainHole(comp.col + 1, row), info: '电源地 (0V)' },
-                    { key: 'DO',  label: 'DO',  hole: BB.makeMainHole(comp.col + 2, row), info: '数字输出 (遮挡=高, 放行=低)' }
+                    { key: 'VCC', label: 'VCC', hole: BB.makeMainHole(comp.col, row, b), info: '电源正 (3.3V)' },
+                    { key: 'GND', label: 'GND', hole: BB.makeMainHole(comp.col + 1, row, b), info: '电源地 (0V)' },
+                    { key: 'DO',  label: 'DO',  hole: BB.makeMainHole(comp.col + 2, row, b), info: '数字输出 (遮挡=高, 放行=低)' }
                 ];
             },
             renderSVG(comp, rt) {
+                const b = comp.board || 0;
+                const oy = BB.getBoardOriginY(b);
                 const row = comp.row === 'a' ? 'a' : 'j';
-                const p0 = BB.holeToXY(BB.makeMainHole(comp.col, row));
+                const p0 = BB.holeToXY(BB.makeMainHole(comp.col, row, b));
                 if (!p0) return '';
                 const P = BB.PITCH;
                 const w = 78;
@@ -2330,8 +2437,8 @@ button, select, input, textarea {
                 const isTop = row === 'a';
                 const x = p0.x + P - w / 2;
                 const y = isTop
-                    ? (BB.ORIGIN_Y - 4.25 * P - h - 18)
-                    : (BB.ORIGIN_Y + 15.25 * P + 18);
+                    ? (oy - 4.25 * P - h - 18)
+                    : (oy + 15.25 * P + 18);
                 const blocked = !!(comp.props && comp.props.blocked);
                 const powered = !!(rt && rt.powered);
                 const doLed = powered && !blocked;
@@ -2385,18 +2492,21 @@ button, select, input, textarea {
                 return { col: Math.max(2, Math.min(BB.COLS - 5, col)), row: r };
             },
             getPins(comp) {
+                const b = comp.board || 0;
                 const row = comp.row === 'a' ? 'a' : 'j';
                 return [
-                    { key: 'VCC', label: 'VCC', hole: BB.makeMainHole(comp.col, row),     info: '电源正 (3.3V)' },
-                    { key: 'GND', label: 'GND', hole: BB.makeMainHole(comp.col + 1, row), info: '电源地 (0V)' },
-                    { key: 'SW',  label: 'SW',  hole: BB.makeMainHole(comp.col + 2, row), info: '按下开关 (低电平)' },
-                    { key: 'B',   label: 'B',   hole: BB.makeMainHole(comp.col + 3, row), info: '正交 B 相 (DT)' },
-                    { key: 'A',   label: 'A',   hole: BB.makeMainHole(comp.col + 4, row), info: '正交 A 相 (CLK)' }
+                    { key: 'VCC', label: 'VCC', hole: BB.makeMainHole(comp.col, row, b),     info: '电源正 (3.3V)' },
+                    { key: 'GND', label: 'GND', hole: BB.makeMainHole(comp.col + 1, row, b), info: '电源地 (0V)' },
+                    { key: 'SW',  label: 'SW',  hole: BB.makeMainHole(comp.col + 2, row, b), info: '按下开关 (低电平)' },
+                    { key: 'B',   label: 'B',   hole: BB.makeMainHole(comp.col + 3, row, b), info: '正交 B 相 (DT)' },
+                    { key: 'A',   label: 'A',   hole: BB.makeMainHole(comp.col + 4, row, b), info: '正交 A 相 (CLK)' }
                 ];
             },
             renderSVG(comp, rt) {
+                const b = comp.board || 0;
+                const oy = BB.getBoardOriginY(b);
                 const row = comp.row === 'a' ? 'a' : 'j';
-                const p0 = BB.holeToXY(BB.makeMainHole(comp.col, row));
+                const p0 = BB.holeToXY(BB.makeMainHole(comp.col, row, b));
                 if (!p0) return '';
                 const P = BB.PITCH;
                 const w = 104;
@@ -2404,8 +2514,8 @@ button, select, input, textarea {
                 const isTop = row === 'a';
                 const x = p0.x + 2 * P - w / 2;
                 const y = isTop
-                    ? (BB.ORIGIN_Y - 4.25 * P - h - 18)
-                    : (BB.ORIGIN_Y + 15.25 * P + 18);
+                    ? (oy - 4.25 * P - h - 18)
+                    : (oy + 15.25 * P + 18);
                 const angle = (comp.props && comp.props.angle) || 0;
 
                 let pinsHtml = '';
@@ -2459,16 +2569,19 @@ button, select, input, textarea {
                 return { col: Math.max(2, Math.min(BB.COLS - 3, col)), row: r };
             },
             getPins(comp) {
+                const b = comp.board || 0;
                 const row = comp.row === 'a' ? 'a' : 'j';
                 return [
-                    { key: 'VCC', label: 'VCC', hole: BB.makeMainHole(comp.col, row),     info: '参考电压正 (3.3V)' },
-                    { key: 'OUT', label: 'OUT', hole: BB.makeMainHole(comp.col + 1, row), info: '滑动端模拟输出 (0~3.3V)' },
-                    { key: 'GND', label: 'GND', hole: BB.makeMainHole(comp.col + 2, row), info: '地 (0V)' }
+                    { key: 'VCC', label: 'VCC', hole: BB.makeMainHole(comp.col, row, b),     info: '参考电压正 (3.3V)' },
+                    { key: 'OUT', label: 'OUT', hole: BB.makeMainHole(comp.col + 1, row, b), info: '滑动端模拟输出 (0~3.3V)' },
+                    { key: 'GND', label: 'GND', hole: BB.makeMainHole(comp.col + 2, row, b), info: '地 (0V)' }
                 ];
             },
             renderSVG(comp, rt) {
+                const b = comp.board || 0;
+                const oy = BB.getBoardOriginY(b);
                 const row = comp.row === 'a' ? 'a' : 'j';
-                const p0 = BB.holeToXY(BB.makeMainHole(comp.col, row));
+                const p0 = BB.holeToXY(BB.makeMainHole(comp.col, row, b));
                 if (!p0) return '';
                 const P = BB.PITCH;
                 const w = 74;
@@ -2476,8 +2589,8 @@ button, select, input, textarea {
                 const isTop = row === 'a';
                 const x = p0.x + P - w / 2;
                 const y = isTop
-                    ? (BB.ORIGIN_Y - 4.25 * P - h - 18)
-                    : (BB.ORIGIN_Y + 15.25 * P + 18);
+                    ? (oy - 4.25 * P - h - 18)
+                    : (oy + 15.25 * P + 18);
                 const val = Math.max(0, Math.min(100, Math.round(comp.props?.value ?? 45)));
                 const angle = -135 + (val / 100) * 270;
                 const vOut = (rt && typeof rt.vOut === 'number') ? rt.vOut.toFixed(2) + 'V' : ((val/100)*3.3).toFixed(2)+'V';
@@ -2529,16 +2642,19 @@ button, select, input, textarea {
                 return { col: Math.max(2, Math.min(BB.COLS - 3, col)), row: r };
             },
             getPins(comp) {
+                const b = comp.board || 0;
                 const row = comp.row === 'a' ? 'a' : 'j';
                 return [
-                    { key: 'GND', label: 'GND', hole: BB.makeMainHole(comp.col, row),     info: '棕线: 地 (0V)' },
-                    { key: 'VCC', label: 'VCC', hole: BB.makeMainHole(comp.col + 1, row), info: '红线: 电源 (5V/3.3V)' },
-                    { key: 'PWM', label: 'PWM', hole: BB.makeMainHole(comp.col + 2, row), info: '橙线: PWM信号 (50Hz 0.5~2.5ms)' }
+                    { key: 'GND', label: 'GND', hole: BB.makeMainHole(comp.col, row, b),     info: '棕线: 地 (0V)' },
+                    { key: 'VCC', label: 'VCC', hole: BB.makeMainHole(comp.col + 1, row, b), info: '红线: 电源 (5V/3.3V)' },
+                    { key: 'PWM', label: 'PWM', hole: BB.makeMainHole(comp.col + 2, row, b), info: '橙线: PWM信号 (50Hz 0.5~2.5ms)' }
                 ];
             },
             renderSVG(comp, rt) {
+                const b = comp.board || 0;
+                const oy = BB.getBoardOriginY(b);
                 const row = comp.row === 'a' ? 'a' : 'j';
-                const p0 = BB.holeToXY(BB.makeMainHole(comp.col, row));
+                const p0 = BB.holeToXY(BB.makeMainHole(comp.col, row, b));
                 if (!p0) return '';
                 const P = BB.PITCH;
                 const w = 96;
@@ -2546,8 +2662,8 @@ button, select, input, textarea {
                 const isTop = row === 'a';
                 const x = p0.x + P - w / 2;
                 const y = isTop
-                    ? (BB.ORIGIN_Y - 4.25 * P - h - 18)
-                    : (BB.ORIGIN_Y + 15.25 * P + 18);
+                    ? (oy - 4.25 * P - h - 18)
+                    : (oy + 15.25 * P + 18);
                 const angle = rt && typeof rt.angle === 'number' ? rt.angle : 90;
                 const hornRot = angle - 90;
 
@@ -2581,65 +2697,170 @@ button, select, input, textarea {
             }
         },
 
+        tb6612: {
+            type: 'tb6612',
+            name: 'TB6612FNG 电机驱动模块',
+            shortName: 'TB6612驱动',
+            group: 'actuator',
+            icon: '⚙️',
+            sub: '双路电机驱动',
+            rotatable: false,
+            defaultRow: 'c',
+            defaultProps: {},
+            clampAnchor(col) {
+                return { col: Math.max(1, Math.min(BB.COLS - 7, col)), row: 'c' };
+            },
+            getPins(comp) {
+                const b = comp.board || 0;
+                const topLabels = ['VM', 'VCC', 'GND', 'AO1', 'AO2', 'BO2', 'BO1', 'GND2'];
+                const topInfos = [
+                    '电机驱动电源 (4.5~15V/5V)', '逻辑电源 (3.3V/5V)', '地 (0V)',
+                    'A路电机输出 1 (M+)', 'A路电机输出 2 (M-)',
+                    'B路电机输出 2', 'B路电机输出 1', '地 (0V)'
+                ];
+                const botLabels = ['PWMA', 'AIN2', 'AIN1', 'STBY', 'BIN1', 'BIN2', 'PWMB', 'GND3'];
+                const botInfos = [
+                    'A路 PWM 调速输入', 'A路方向控制 2', 'A路方向控制 1',
+                    '待机使能 (高电平工作)', 'B路方向控制 1', 'B路方向控制 2',
+                    'B路 PWM 调速输入', '地 (0V)'
+                ];
+                const pins = [];
+                topLabels.forEach((lbl, i) => {
+                    pins.push({ key: lbl, label: lbl, hole: BB.makeMainHole(comp.col + i, 'c', b), info: topInfos[i] });
+                });
+                botLabels.forEach((lbl, i) => {
+                    pins.push({ key: lbl, label: lbl, hole: BB.makeMainHole(comp.col + i, 'g', b), info: botInfos[i] });
+                });
+                return pins;
+            },
+            renderSVG(comp, rt) {
+                const b = comp.board || 0;
+                const P = BB.PITCH;
+                const p0 = BB.holeToXY(BB.makeMainHole(comp.col, 'c', b));
+                const p1 = BB.holeToXY(BB.makeMainHole(comp.col + 7, 'g', b));
+                if (!p0 || !p1) return '';
+                const x = p0.x - P * 0.52;
+                const y = p0.y - P * 0.58;
+                const w = (p1.x - p0.x) + P * 1.04;
+                const h = (p1.y - p0.y) + P * 1.16;
+                const cx = x + w * 0.5;
+                const cy = y + h * 0.5;
+
+                const powered = !!(rt && rt.powered);
+                const standby = !!(rt && rt.standby);
+                const chA = (rt && rt.chA) || { dir: 'stop', duty: 0 };
+                const chB = (rt && rt.chB) || { dir: 'stop', duty: 0 };
+                const fmtCh = (c) => {
+                    if (!powered) return '断电';
+                    if (!standby) return '待机';
+                    if (c.dir === 'cw') return `正${Math.round(c.duty * 100)}%`;
+                    if (c.dir === 'ccw') return `反${Math.round(c.duty * 100)}%`;
+                    if (c.dir === 'brake') return '刹车';
+                    return '停';
+                };
+
+                const topLabels = ['VM', 'VCC', 'GND', 'AO1', 'AO2', 'BO2', 'BO1', 'GND'];
+                const botLabels = ['PWMA', 'AIN2', 'AIN1', 'STBY', 'BIN1', 'BIN2', 'PWMB', 'GND'];
+                let pinsHtml = '';
+                topLabels.forEach((lbl, i) => {
+                    const px = p0.x + i * P;
+                    pinsHtml += `<circle cx="${px}" cy="${p0.y}" r="3.1" fill="#d4af37" stroke="#785a0a" stroke-width="0.8"/>`;
+                    pinsHtml += `<circle cx="${px}" cy="${p0.y}" r="1.2" fill="#1e293b"/>`;
+                    pinsHtml += `<text x="${px}" y="${p0.y + 10.5}" text-anchor="middle" font-size="5.2" font-family="monospace" font-weight="700" fill="#fef2f2">${lbl}</text>`;
+                });
+                botLabels.forEach((lbl, i) => {
+                    const px = p0.x + i * P;
+                    pinsHtml += `<circle cx="${px}" cy="${p1.y}" r="3.1" fill="#d4af37" stroke="#785a0a" stroke-width="0.8"/>`;
+                    pinsHtml += `<circle cx="${px}" cy="${p1.y}" r="1.2" fill="#1e293b"/>`;
+                    pinsHtml += `<text x="${px}" y="${p1.y - 6.5}" text-anchor="middle" font-size="4.8" font-family="monospace" font-weight="700" fill="#fef2f2">${lbl}</text>`;
+                });
+
+                const ledColor = powered && standby ? '#22c55e' : (powered ? '#facc15' : '#450a0a');
+                return `
+                    <rect class="comp-sel-ring" x="${x - 5}" y="${y - 4}" width="${w + 10}" height="${h + 8}" rx="7"/>
+                    <rect x="${x}" y="${y}" width="${w}" height="${h}" rx="4" fill="#b91c1c" stroke="#7f1d1d" stroke-width="1.5"/>
+                    <rect x="${x + 2.5}" y="${y + 2.5}" width="${w - 5}" height="${h - 5}" rx="2.5" fill="none" stroke="rgba(255,255,255,0.22)" stroke-width="0.7"/>
+                    <!-- TB6612FNG IC -->
+                    <rect x="${cx - 24}" y="${cy - 18}" width="48" height="36" rx="2.5" fill="#1e293b" stroke="#0f172a" stroke-width="1"/>
+                    <circle cx="${cx - 18}" cy="${cy - 12}" r="1.6" fill="#9ca3af"/>
+                    <text x="${cx}" y="${cy - 4}" text-anchor="middle" font-size="6.4" font-family="monospace" font-weight="700" fill="#e2e8f0">TB6612</text>
+                    <text x="${cx}" y="${cy + 5}" text-anchor="middle" font-size="5" font-family="monospace" fill="#94a3b8">FNG</text>
+                    <text x="${cx}" y="${cy + 13}" text-anchor="middle" font-size="4.8" font-family="monospace" fill="${powered && standby ? '#86efac' : '#fde047'}">A:${fmtCh(chA)}</text>
+                    <!-- Status LED & B label -->
+                    <circle cx="${x + 16}" cy="${cy}" r="3.2" fill="${ledColor}" ${powered ? 'filter="url(#glow-soft)"' : ''}/>
+                    <text x="${x + 16}" y="${cy + 10}" text-anchor="middle" font-size="4.8" font-weight="700" fill="#fef08a">${standby ? 'RUN' : 'STB'}</text>
+                    <text x="${x + w - 22}" y="${cy + 3}" text-anchor="middle" font-size="4.8" font-family="monospace" font-weight="700" fill="#fecaca">B:${fmtCh(chB)}</text>
+                    ${pinsHtml}
+                `;
+            }
+        },
+
         motor: {
             type: 'motor',
-            name: '直流电机模块',
+            name: '直流电机 (正反转)',
             shortName: '直流电机',
             group: 'actuator',
             icon: '🌀',
-            sub: 'PWM调速',
+            sub: 'M+/M- 2针',
             rotatable: false,
             defaultRow: 'j',
             defaultProps: {},
             clampAnchor(col, row) {
                 const r = (row === 'a' || row === 'b' || row === 'c' || row === 'd' || row === 'e') ? 'a' : 'j';
-                return { col: Math.max(2, Math.min(BB.COLS - 3, col)), row: r };
+                return { col: Math.max(2, Math.min(BB.COLS - 2, col)), row: r };
             },
             getPins(comp) {
+                const b = comp.board || 0;
                 const row = comp.row === 'a' ? 'a' : 'j';
                 return [
-                    { key: 'VCC', label: 'VCC', hole: BB.makeMainHole(comp.col, row),     info: '电源正 (5V/3.3V)' },
-                    { key: 'GND', label: 'GND', hole: BB.makeMainHole(comp.col + 1, row), info: '地 (0V)' },
-                    { key: 'PWM', label: 'PWM', hole: BB.makeMainHole(comp.col + 2, row), info: '速度控制 PWM' }
+                    { key: 'M+', label: 'M+', hole: BB.makeMainHole(comp.col, row, b),     info: '红线: 电机正极 (接TB6612 AO1)' },
+                    { key: 'M-', label: 'M-', hole: BB.makeMainHole(comp.col + 1, row, b), info: '黑线: 电机负极 (接TB6612 AO2)' }
                 ];
             },
             renderSVG(comp, rt) {
+                const b = comp.board || 0;
+                const oy = BB.getBoardOriginY(b);
                 const row = comp.row === 'a' ? 'a' : 'j';
-                const p0 = BB.holeToXY(BB.makeMainHole(comp.col, row));
+                const p0 = BB.holeToXY(BB.makeMainHole(comp.col, row, b));
                 if (!p0) return '';
                 const P = BB.PITCH;
                 const w = 80;
-                const h = 86;
+                const h = 88;
                 const isTop = row === 'a';
-                const x = p0.x + P - w / 2;
+                const x = p0.x + P * 0.5 - w / 2;
                 const y = isTop
-                    ? (BB.ORIGIN_Y - 4.25 * P - h - 18)
-                    : (BB.ORIGIN_Y + 15.25 * P + 18);
-                const duty = rt && typeof rt.duty === 'number' ? rt.duty : 0;
+                    ? (oy - 4.25 * P - h - 18)
+                    : (oy + 15.25 * P + 18);
+                const speed = rt && typeof rt.speed === 'number' ? rt.speed : 0;
                 const spin = rt && typeof rt.rotorAngle === 'number' ? rt.rotorAngle : 0;
+                const pct = Math.round(Math.abs(speed) * 100);
+                const dirText = Math.abs(speed) < 0.04 ? '停止' : (speed > 0 ? `正转 ${pct}%` : `反转 ${pct}%`);
+                const dirColor = Math.abs(speed) < 0.04 ? '#94a3b8' : (speed > 0 ? '#86efac' : '#fdba74');
 
+                const wireColors = ['#ef4444', '#1f2937'];
                 let pinsHtml = '';
-                ['VCC', 'GND', 'PWM'].forEach((lbl, i) => {
+                ['M+', 'M-'].forEach((lbl, i) => {
                     const px = p0.x + i * P;
-                    pinsHtml += `<line x1="${px}" y1="${isTop ? y + h : y}" x2="${px}" y2="${p0.y}" stroke="#94a3b8" stroke-width="2.2"/>`;
+                    pinsHtml += `<line x1="${px}" y1="${isTop ? y + h : y}" x2="${px}" y2="${p0.y}" stroke="${wireColors[i]}" stroke-width="2.6"/>`;
                     pinsHtml += `<circle cx="${px}" cy="${p0.y}" r="2.8" fill="#d4af37" stroke="#713f12" stroke-width="0.7"/>`;
+                    pinsHtml += `<text x="${px}" y="${isTop ? y + h - 4 : y + 10}" text-anchor="middle" font-size="6" font-family="monospace" font-weight="700" fill="#e2e8f0">${lbl}</text>`;
                 });
 
                 const cx = x + w / 2;
-                const cy = y + 36;
+                const cy = y + (isTop ? 36 : 44);
                 return `
                     <rect class="comp-sel-ring" x="${x - 5}" y="${y - 5}" width="${w + 10}" height="${h + 10}" rx="8"/>
                     ${pinsHtml}
                     <rect x="${x}" y="${y}" width="${w}" height="${h}" rx="5" fill="#334155" stroke="#0f172a" stroke-width="1.4"/>
-                    <circle cx="${cx}" cy="${cy}" r="26" fill="#64748b" stroke="#cbd5e1" stroke-width="1.4"/>
+                    <circle cx="${cx}" cy="${cy}" r="25" fill="#64748b" stroke="#cbd5e1" stroke-width="1.4"/>
                     <g class="motor-rotor" data-motor="${comp.id}" transform="translate(${cx},${cy}) rotate(${spin})">
-                        <ellipse cx="0" cy="-12" rx="5.5" ry="12" fill="#38bdf8"/>
-                        <ellipse cx="0" cy="12" rx="5.5" ry="12" fill="#38bdf8"/>
-                        <ellipse cx="-12" cy="0" rx="12" ry="5.5" fill="#0ea5e9"/>
-                        <ellipse cx="12" cy="0" rx="12" ry="5.5" fill="#0ea5e9"/>
+                        <ellipse cx="0" cy="-12" rx="5.2" ry="11.5" fill="#38bdf8"/>
+                        <ellipse cx="0" cy="12" rx="5.2" ry="11.5" fill="#38bdf8"/>
+                        <ellipse cx="-12" cy="0" rx="11.5" ry="5.2" fill="#0ea5e9"/>
+                        <ellipse cx="12" cy="0" rx="11.5" ry="5.2" fill="#0ea5e9"/>
                         <circle cx="0" cy="0" r="5" fill="#e2e8f0" stroke="#0f172a" stroke-width="1"/>
                     </g>
-                    <text x="${cx}" y="${y + h - 10}" text-anchor="middle" font-size="7" font-family="monospace" font-weight="700" fill="#fde68a">PWM ${Math.round(duty * 100)}%</text>
+                    <text x="${cx}" y="${isTop ? y + h - 14 : y + h - 6}" text-anchor="middle" font-size="7" font-family="monospace" font-weight="700" fill="${dirColor}">${dirText}</text>
                 `;
             }
         },
@@ -2659,17 +2880,20 @@ button, select, input, textarea {
                 return { col: Math.max(2, Math.min(BB.COLS - 4, col)), row: r };
             },
             getPins(comp) {
+                const b = comp.board || 0;
                 const row = comp.row === 'j' ? 'j' : 'a';
                 return [
-                    { key: '3V3', label: '3V3', hole: BB.makeMainHole(comp.col, row),     info: '电源 3.3V' },
-                    { key: 'TXD', label: 'TXD', hole: BB.makeMainHole(comp.col + 1, row), info: '接单片机 RX (PA10)' },
-                    { key: 'RXD', label: 'RXD', hole: BB.makeMainHole(comp.col + 2, row), info: '接单片机 TX (PA9)' },
-                    { key: 'GND', label: 'GND', hole: BB.makeMainHole(comp.col + 3, row), info: '共地 GND' }
+                    { key: '3V3', label: '3V3', hole: BB.makeMainHole(comp.col, row, b),     info: '电源 3.3V' },
+                    { key: 'TXD', label: 'TXD', hole: BB.makeMainHole(comp.col + 1, row, b), info: '接单片机 RX (PA10)' },
+                    { key: 'RXD', label: 'RXD', hole: BB.makeMainHole(comp.col + 2, row, b), info: '接单片机 TX (PA9)' },
+                    { key: 'GND', label: 'GND', hole: BB.makeMainHole(comp.col + 3, row, b), info: '共地 GND' }
                 ];
             },
             renderSVG(comp, rt) {
+                const b = comp.board || 0;
+                const oy = BB.getBoardOriginY(b);
                 const row = comp.row === 'j' ? 'j' : 'a';
-                const p0 = BB.holeToXY(BB.makeMainHole(comp.col, row));
+                const p0 = BB.holeToXY(BB.makeMainHole(comp.col, row, b));
                 if (!p0) return '';
                 const P = BB.PITCH;
                 const w = 90;
@@ -2677,8 +2901,8 @@ button, select, input, textarea {
                 const isTop = row === 'a';
                 const x = p0.x + 1.5 * P - w / 2;
                 const y = isTop
-                    ? (BB.ORIGIN_Y - 4.25 * P - h - 18)
-                    : (BB.ORIGIN_Y + 15.25 * P + 18);
+                    ? (oy - 4.25 * P - h - 18)
+                    : (oy + 15.25 * P + 18);
                 const connected = !!(rt && rt.connected);
                 const txBlink = !!(rt && rt.txFlash);
                 const rxBlink = !!(rt && rt.rxFlash);
@@ -2732,7 +2956,7 @@ button, select, input, textarea {
 })(window);
 
 </script>
-    <script>
+<script>
 (function (global) {
     'use strict';
 
@@ -2832,9 +3056,11 @@ button, select, input, textarea {
             if (!stm32NetLabels[net].includes(lbl)) stm32NetLabels[net].push(lbl);
         }
 
-        const stm32Comp = components.find(c => c.type === 'stm32');
+        const stm32Comps = components.filter(c => c.type === 'stm32');
+        const primaryStm32 = stm32Comps[0] || null;
 
-        if (stm32Comp) {
+        for (const stm32Comp of stm32Comps) {
+            const isPrimary = stm32Comp === primaryStm32;
             for (const p of compPins[stm32Comp.id]) {
                 if (!p.hole) continue;
                 const net = netOf(p.hole);
@@ -2842,7 +3068,7 @@ button, select, input, textarea {
                 if (p.label === '3V3') addStrong(net, 3.3, 'STM32 3V3', 'power', { compId: stm32Comp.id });
                 else if (p.label === '5V') addStrong(net, 5.0, 'STM32 5V', 'power', { compId: stm32Comp.id });
                 else if (p.label === 'GND') addStrong(net, 0.0, 'STM32 GND', 'power', { compId: stm32Comp.id });
-                else if (p.gpio) {
+                else if (p.gpio && isPrimary) {
                     stm32GpioNets[p.gpio] = net;
                     const gs = mcu && mcu.getGpioState ? mcu.getGpioState(p.gpio) : null;
                     if (gs && gs.clockEnabled) {
@@ -2856,7 +3082,8 @@ button, select, input, textarea {
                                     duty: gs.pwm.duty,
                                     freqHz: gs.pwm.freqHz,
                                     periodMs: gs.pwm.periodMs,
-                                    gpio: p.gpio
+                                    gpio: p.gpio,
+                                    vHigh: 3.3
                                 };
                             } else {
                                 addStrong(net, gs.odr ? 3.3 : 0.0, `${p.gpio}(AF)=${gs.odr ? 'H' : 'L'}`, 'gpio', { gpio: p.gpio, compId: stm32Comp.id });
@@ -2887,7 +3114,8 @@ button, select, input, textarea {
                     fixed[net] = true;
                 }
                 if (pwmSources[net]) {
-                    const pwmV = phase === 'low' ? 0.0 : 3.3;
+                    const vHi = typeof pwmSources[net].vHigh === 'number' ? pwmSources[net].vHigh : 3.3;
+                    const pwmV = phase === 'low' ? 0.0 : vHi;
                     if (fixed[net]) {
                         V[net] = (V[net] + pwmV) * 0.5;
                     } else {
@@ -3028,6 +3256,67 @@ button, select, input, textarea {
                         addWeak(pinMap.SW, vVcc, 10000);
                     }
                 }
+            } else if (comp.type === 'tb6612') {
+                const vVm = Vrough[pinMap.VM];
+                const vVcc = Vrough[pinMap.VCC];
+                const gndVals = [Vrough[pinMap.GND], Vrough[pinMap.GND2], Vrough[pinMap.GND3]].filter(v => typeof v === 'number');
+                const vGnd = gndVals.length ? Math.min(...gndVals) : undefined;
+                const powered = isPowerRailOk(vVm, vGnd) && isPowerRailOk(vVcc, vGnd);
+                const vStby = Vrough[pinMap.STBY];
+                const standby = !!(powered && typeof vStby === 'number' && vStby >= 1.65);
+
+                const evalChannel = (in1Key, in2Key, pwmKey, out1Key, out2Key, label) => {
+                    const chState = { dir: 'stop', duty: 0 };
+                    if (!powered || !standby) return chState;
+                    const in1 = typeof Vrough[pinMap[in1Key]] === 'number' && Vrough[pinMap[in1Key]] >= 1.65;
+                    const in2 = typeof Vrough[pinMap[in2Key]] === 'number' && Vrough[pinMap[in2Key]] >= 1.65;
+                    const netPwmIn = pinMap[pwmKey];
+                    let duty = 0;
+                    let pwmSrc = null;
+                    if (netPwmIn && pwmSources[netPwmIn]) {
+                        pwmSrc = pwmSources[netPwmIn];
+                        duty = Math.max(0, Math.min(1, pwmSrc.duty));
+                    } else if (typeof Vrough[netPwmIn] === 'number' && Vrough[netPwmIn] >= 1.65) {
+                        duty = 1;
+                    }
+                    if (in1 && in2) {
+                        chState.dir = 'brake';
+                        chState.duty = 0;
+                        addStrong(pinMap[out1Key], vGnd, `TB6612 ${out1Key}`, 'driver', { compId: comp.id });
+                        addStrong(pinMap[out2Key], vGnd, `TB6612 ${out2Key}`, 'driver', { compId: comp.id });
+                    } else if (in1 && !in2) {
+                        chState.dir = 'cw';
+                        chState.duty = duty;
+                        if (pwmSrc) {
+                            pwmSources[pinMap[out1Key]] = { duty, freqHz: pwmSrc.freqHz, periodMs: pwmSrc.periodMs, vHigh: vVm, kind: 'tb6612' };
+                        } else {
+                            addStrong(pinMap[out1Key], duty > 0 ? vVm : vGnd, `TB6612 ${out1Key}`, 'driver', { compId: comp.id });
+                        }
+                        addStrong(pinMap[out2Key], vGnd, `TB6612 ${out2Key}`, 'driver', { compId: comp.id });
+                    } else if (!in1 && in2) {
+                        chState.dir = 'ccw';
+                        chState.duty = duty;
+                        addStrong(pinMap[out1Key], vGnd, `TB6612 ${out1Key}`, 'driver', { compId: comp.id });
+                        if (pwmSrc) {
+                            pwmSources[pinMap[out2Key]] = { duty, freqHz: pwmSrc.freqHz, periodMs: pwmSrc.periodMs, vHigh: vVm, kind: 'tb6612' };
+                        } else {
+                            addStrong(pinMap[out2Key], duty > 0 ? vVm : vGnd, `TB6612 ${out2Key}`, 'driver', { compId: comp.id });
+                        }
+                    }
+                    return chState;
+                };
+
+                const chA = evalChannel('AIN1', 'AIN2', 'PWMA', 'AO1', 'AO2', 'A');
+                const chB = evalChannel('BIN1', 'BIN2', 'PWMB', 'BO1', 'BO2', 'B');
+                modulePower[comp.id] = { powered, standby, chA, chB };
+                if (powered && !standby) {
+                    diagnostics.push({
+                        severity: 'warning',
+                        source: 'circuit',
+                        compId: comp.id,
+                        message: `TB6612 (${comp.id}) STBY 引脚未接高电平，芯片处于待机状态。`
+                    });
+                }
             }
         }
 
@@ -3106,10 +3395,10 @@ button, select, input, textarea {
         const componentStates = Object.create(null);
 
         // STM32 onboard PC13 LED (Active-LOW!)
-        if (stm32Comp) {
-            const pc13 = mcu && mcu.getGpioState ? mcu.getGpioState('PC13') : null;
-            const pc13LedOn = !!(pc13 && pc13.clockEnabled && (pc13.mode === 'Out_PP' || pc13.mode === 'Out_OD') && pc13.odr === 0);
-            componentStates[stm32Comp.id] = { pc13LedOn };
+        const pc13 = mcu && mcu.getGpioState ? mcu.getGpioState('PC13') : null;
+        const pc13LedOn = !!(pc13 && pc13.clockEnabled && (pc13.mode === 'Out_PP' || pc13.mode === 'Out_OD') && pc13.odr === 0);
+        for (const stm32Comp of stm32Comps) {
+            componentStates[stm32Comp.id] = { pc13LedOn: stm32Comp === primaryStm32 ? pc13LedOn : false };
         }
 
         // Helper to detect if a GPIO name is connected to a given net
@@ -3224,17 +3513,32 @@ button, select, input, textarea {
                     angle = Math.max(0, Math.min(180, ((pulseMs - 0.5) / 2.0) * 180));
                 }
                 componentStates[comp.id] = { powered, angle, pulseMs: pwm ? pwm.duty * pwm.periodMs : 0 };
+            } else if (comp.type === 'tb6612') {
+                componentStates[comp.id] = modulePower[comp.id] || {
+                    powered: false,
+                    standby: false,
+                    chA: { dir: 'stop', duty: 0 },
+                    chB: { dir: 'stop', duty: 0 }
+                };
             } else if (comp.type === 'motor') {
-                const vVcc = Vh[pinMap.VCC];
-                const vGnd = Vh[pinMap.GND];
-                const powered = isPowerRailOk(vVcc, vGnd);
-                const pwm = findPwmOnNet(pinMap.PWM);
-                let duty = 0;
-                if (powered) {
-                    if (pwm) duty = Math.max(0, Math.min(1, pwm.duty));
-                    else if (Vh[pinMap.PWM] !== undefined && Vh[pinMap.PWM] >= 2.0) duty = 1;
+                const nPos = pinMap['M+'];
+                const nNeg = pinMap['M-'];
+                const vAvg = (net) => {
+                    if (!net) return undefined;
+                    if (pwmSources[net]) {
+                        const d = Math.max(0, Math.min(1, pwmSources[net].duty));
+                        const vHi = typeof pwmSources[net].vHigh === 'number' ? pwmSources[net].vHigh : 3.3;
+                        return vHi * d;
+                    }
+                    return Vh[net];
+                };
+                const vP = vAvg(nPos);
+                const vN = vAvg(nNeg);
+                let speed = 0;
+                if (typeof vP === 'number' && typeof vN === 'number') {
+                    speed = Math.max(-1, Math.min(1, (vP - vN) / 3.3));
                 }
-                componentStates[comp.id] = { powered, duty };
+                componentStates[comp.id] = { speed, duty: Math.abs(speed), powered: Math.abs(speed) > 0.04 };
             } else if (comp.type === 'uart') {
                 const gndOk = Vh[pinMap.GND] !== undefined && Vh[pinMap.GND] <= 0.45;
                 const txGpio = findGpioOnNet(pinMap.RXD); // MCU TX -> CH340 RXD
@@ -3304,7 +3608,7 @@ button, select, input, textarea {
 })(window);
 
 </script>
-    <script>
+<script>
 (function (global) {
     'use strict';
 
@@ -5353,7 +5657,7 @@ button, select, input, textarea {
 })(window);
 
 </script>
-    <script>
+<script>
 (function (global) {
     'use strict';
 
@@ -5882,6 +6186,136 @@ int main(void)
         },
 
         // ============================================================
+        // 6.5 6-5 TB6612 直流电机正反转调速
+        // ============================================================
+        {
+            id: 'tb6612_motor',
+            name: '6-5 TB6612 直流电机正反转调速',
+            category: '电机驱动',
+            description: '江协科技经典电机驱动实验：STM32 通过 TIM2_CH3(PA2) 输出 PWM 与 PA4/PA5 方向信号接入 TB6612FNG，驱动直流电机正反转与无级调速；按 KEY 切换档位。',
+            guide: [
+                'TB6612 供电：VM(C36)/VCC(C37) 接 3.3V 上正轨，GND(C38) 接上负轨，STBY(C39-g) 接下正轨 3.3V 使能',
+                '控制信号：PWMA → PA2(TIM2_CH3)，AIN1 → PA4，AIN2 → PA5',
+                '电机输出：AO1(C39) → 电机 M+(C48)，AO2(C40) → 电机 M-(C49)',
+                '运行后默认正转 60%，点击轻触按键（PB1）循环切换：+60% → +100% → -60% → -100% → 0%'
+            ],
+            components: [
+                baseSTM32(),
+                stdOled(48),
+                { id: 'tb1', type: 'tb6612', col: 36, row: 'c', rot: 0, props: {} },
+                { id: 'motor1', type: 'motor', col: 48, row: 'j', rot: 0, props: {} },
+                { id: 'btn1', type: 'button', col: 53, row: 'h', rot: 0, props: { pressed: false, latched: false } }
+            ],
+            wires: [
+                ...basePowerWires(),
+                ...oledWires(48),
+                // TB6612 Power & STBY
+                { id: 'w_tb_vm',   from: 'C36-b', to: 'TP-28', color: '#ef4444' },
+                { id: 'w_tb_vcc',  from: 'C37-b', to: 'TP-29', color: '#ef4444' },
+                { id: 'w_tb_gnd',  from: 'C38-b', to: 'TN-30', color: '#1f2937' },
+                { id: 'w_tb_stby', from: 'C39-i', to: 'BP-31', color: '#ef4444' },
+                // Control: PWMA->PA2, AIN1->PA4, AIN2->PA5
+                { id: 'w_tb_pwm',  from: 'C36-i', to: 'C16-i', color: '#f97316' },
+                { id: 'w_tb_ain2', from: 'C37-i', to: 'C19-i', color: '#16a34a' },
+                { id: 'w_tb_ain1', from: 'C38-i', to: 'C18-i', color: '#2563eb' },
+                // Motor outputs: AO1->M+, AO2->M-
+                { id: 'w_m_pos',   from: 'C39-b', to: 'C48-i', color: '#ef4444' },
+                { id: 'w_m_neg',   from: 'C40-b', to: 'C49-i', color: '#1f2937' },
+                // Key: PB1 -> btn1 -> GND
+                { id: 'w_k1',      from: 'C23-j', to: 'C53-i', color: '#9333ea' },
+                { id: 'w_k2',      from: 'C55-i', to: 'BN-44', color: '#1f2937' }
+            ],
+            code: `#include "stm32f10x.h"
+#include "Delay.h"
+#include "OLED.h"
+
+void Motor_Init(void)
+{
+    RCC_APB2PeriphClockCmd(RCC_APB2Periph_GPIOA, ENABLE);
+    RCC_APB1PeriphClockCmd(RCC_APB1Periph_TIM2, ENABLE);
+
+    GPIO_InitTypeDef g;
+    /* AIN1=PA4, AIN2=PA5 方向控制推挽输出 */
+    g.GPIO_Mode = GPIO_Mode_Out_PP;
+    g.GPIO_Pin = GPIO_Pin_4 | GPIO_Pin_5;
+    g.GPIO_Speed = GPIO_Speed_50MHz;
+    GPIO_Init(GPIOA, &g);
+
+    /* PWMA=PA2 (TIM2_CH3) 复用推挽输出 */
+    g.GPIO_Mode = GPIO_Mode_AF_PP;
+    g.GPIO_Pin = GPIO_Pin_2;
+    GPIO_Init(GPIOA, &g);
+
+    TIM_InternalClockConfig(TIM2);
+    TIM_TimeBaseInitTypeDef tb;
+    tb.TIM_ClockDivision = TIM_CKD_DIV1;
+    tb.TIM_CounterMode = TIM_CounterMode_Up;
+    tb.TIM_Period = 100 - 1;
+    tb.TIM_Prescaler = 36 - 1;
+    TIM_TimeBaseInit(TIM2, &tb);
+
+    TIM_OCInitTypeDef oc;
+    TIM_OCStructInit(&oc);
+    oc.TIM_OCMode = TIM_OCMode_PWM1;
+    oc.TIM_OutputState = TIM_OutputState_Enable;
+    oc.TIM_Pulse = 0;
+    TIM_OC3Init(TIM2, &oc);
+    TIM_Cmd(TIM2, ENABLE);
+}
+
+void Motor_SetSpeed(int8_t Speed)
+{
+    if (Speed >= 0)
+    {
+        GPIO_SetBits(GPIOA, GPIO_Pin_4);
+        GPIO_ResetBits(GPIOA, GPIO_Pin_5);
+        TIM_SetCompare3(TIM2, Speed);
+    }
+    else
+    {
+        GPIO_ResetBits(GPIOA, GPIO_Pin_4);
+        GPIO_SetBits(GPIOA, GPIO_Pin_5);
+        TIM_SetCompare3(TIM2, -Speed);
+    }
+}
+
+int main(void)
+{
+    OLED_Init();
+    Motor_Init();
+
+    RCC_APB2PeriphClockCmd(RCC_APB2Periph_GPIOB, ENABLE);
+    GPIO_InitTypeDef k;
+    k.GPIO_Mode = GPIO_Mode_IPU;
+    k.GPIO_Pin = GPIO_Pin_1;
+    GPIO_Init(GPIOB, &k);
+
+    OLED_ShowString(1, 1, "TB6612 DC Motor");
+    OLED_ShowString(2, 1, "Speed:");
+    OLED_ShowString(4, 1, "KEY:Change Dir");
+
+    int8_t speeds[5] = {60, 100, -60, -100, 0};
+    uint8_t idx = 0;
+    uint8_t keyLast = 1;
+    Motor_SetSpeed(speeds[idx]);
+
+    while (1)
+    {
+        uint8_t keyNow = GPIO_ReadInputDataBit(GPIOB, GPIO_Pin_1);
+        if (keyLast == 1 && keyNow == 0)
+        {
+            idx = (idx + 1) % 5;
+            Motor_SetSpeed(speeds[idx]);
+        }
+        keyLast = keyNow;
+
+        OLED_ShowSignedNum(2, 7, speeds[idx], 3);
+        Delay_ms(40);
+    }
+}`
+        },
+
+        // ============================================================
         // 7. 7-1 ADC 双通道模拟采集 (电位器 + 光敏AO)
         // ============================================================
         {
@@ -6128,7 +6562,7 @@ int main(void)
 })(window);
 
 </script>
-    <script>
+<script>
 (function (global) {
     'use strict';
 
@@ -6146,6 +6580,7 @@ int main(void)
     }
 
     const state = {
+        boardCount: 1,
         components: [],
         wires: [],
         code: '',
@@ -6171,8 +6606,33 @@ int main(void)
         for (const fn of listeners) fn(state, reason || 'update');
     }
 
+    function syncBreadboardCount() {
+        const bc = NS.Breadboard.setBoardCount(state.boardCount || 1);
+        state.boardCount = bc;
+    }
+
+    function setBoardCount(n) {
+        const clamped = Math.max(1, Math.min(NS.Breadboard.MAX_BOARDS || 3, Math.floor(Number(n) || 1)));
+        if (clamped === state.boardCount) return false;
+        pushHistory();
+        state.boardCount = clamped;
+        if (clamped < NS.Breadboard.getBoardCount()) {
+            state.components = state.components.filter(c => (c.board || 0) < clamped);
+            state.wires = state.wires.filter(w =>
+                NS.Breadboard.getHoleBoard(w.from) < clamped &&
+                NS.Breadboard.getHoleBoard(w.to) < clamped
+            );
+            state.selected = null;
+        }
+        syncBreadboardCount();
+        save();
+        emit('boards');
+        return true;
+    }
+
     function snapshot() {
         return clone({
+            boardCount: state.boardCount,
             components: state.components,
             wires: state.wires,
             code: state.code,
@@ -6190,6 +6650,8 @@ int main(void)
         if (!state.undoStack.length) return false;
         state.redoStack.push(snapshot());
         const prev = state.undoStack.pop();
+        state.boardCount = prev.boardCount || 1;
+        syncBreadboardCount();
         state.components = prev.components;
         state.wires = prev.wires;
         state.code = prev.code;
@@ -6204,6 +6666,8 @@ int main(void)
         if (!state.redoStack.length) return false;
         state.undoStack.push(snapshot());
         const nxt = state.redoStack.pop();
+        state.boardCount = nxt.boardCount || 1;
+        syncBreadboardCount();
         state.components = nxt.components;
         state.wires = nxt.wires;
         state.code = nxt.code;
@@ -6218,6 +6682,8 @@ int main(void)
         const p = NS.PRESETS.find(x => x.id === presetId) || NS.PRESETS[0];
         if (!p) return;
         if (!skipHistory) pushHistory();
+        state.boardCount = p.boardCount || 1;
+        syncBreadboardCount();
         state.components = clone(p.components);
         state.wires = clone(p.wires);
         state.code = p.code;
@@ -6232,6 +6698,7 @@ int main(void)
     function save() {
         try {
             localStorage.setItem(STORAGE_KEY, JSON.stringify({
+                boardCount: state.boardCount,
                 components: state.components,
                 wires: state.wires,
                 code: state.code,
@@ -6246,6 +6713,8 @@ int main(void)
             if (!raw) return false;
             const d = JSON.parse(raw);
             if (Array.isArray(d.components) && Array.isArray(d.wires) && typeof d.code === 'string') {
+                state.boardCount = d.boardCount || 1;
+                syncBreadboardCount();
                 state.components = d.components;
                 state.wires = d.wires;
                 state.code = d.code;
@@ -6259,7 +6728,8 @@ int main(void)
     function exportJSON() {
         return JSON.stringify({
             app: 'stm32-breadboard-sim-jiangxie',
-            version: 1,
+            version: 2,
+            boardCount: state.boardCount,
             activePresetId: state.activePresetId,
             components: state.components,
             wires: state.wires,
@@ -6273,6 +6743,8 @@ int main(void)
             throw new Error('JSON 格式不正确，缺少 components / wires / code 字段。');
         }
         pushHistory();
+        state.boardCount = d.boardCount || 1;
+        syncBreadboardCount();
         state.components = d.components;
         state.wires = d.wires;
         state.code = d.code;
@@ -6288,6 +6760,7 @@ int main(void)
         emit,
         nextId,
         pushHistory,
+        setBoardCount,
         undo,
         redo,
         loadPreset,
@@ -6299,7 +6772,7 @@ int main(void)
 })(window);
 
 </script>
-    <script>
+<script>
 (function (global) {
     'use strict';
 
@@ -6383,13 +6856,14 @@ int main(void)
         function fitView() {
             const rect = stage.getBoundingClientRect();
             if (rect.width < 50 || rect.height < 50) return;
+            const vh = BB.getViewHeight();
             const padX = 24;
             const padY = 24;
             const sx = (rect.width - padX * 2) / BB.VIEW_WIDTH;
-            const sy = (rect.height - padY * 2) / BB.VIEW_HEIGHT;
-            scale = Math.max(0.28, Math.min(1.65, Math.min(sx, sy)));
+            const sy = (rect.height - padY * 2) / vh;
+            scale = Math.max(0.24, Math.min(1.65, Math.min(sx, sy)));
             tx = (rect.width - BB.VIEW_WIDTH * scale) * 0.5;
-            ty = (rect.height - BB.VIEW_HEIGHT * scale) * 0.5;
+            ty = (rect.height - vh * scale) * 0.5;
             applyTransform();
         }
 
@@ -6407,43 +6881,50 @@ int main(void)
 
         // ================= STATIC BOARD RENDERING =================
         function renderStaticBoard() {
-            const r = BB.BOARD_RECT;
             const P = BB.PITCH;
+            const rects = BB.getBoardRects();
             let html = '';
 
-            // Plastic body
-            html += `<rect x="${r.x}" y="${r.y}" width="${r.w}" height="${r.h}" rx="12" fill="url(#board-body)" stroke="#cbd5e1" stroke-width="2" filter="url(#shadow-board)"/>`;
-            // Center IC trench groove
-            const trenchY = BB.ORIGIN_Y + 5 * P;
-            html += `<rect x="${r.x + 14}" y="${trenchY - 6}" width="${r.w - 28}" height="24" rx="4" fill="#dfddd4" stroke="#cbc7bb" stroke-width="1"/>`;
-
-            // Power rail color stripes
-            const railStripes = [
-                { y: BB.ORIGIN_Y - 3.65 * P, color: '#ef4444', sign: '+' },
-                { y: BB.ORIGIN_Y - 1.65 * P, color: '#2563eb', sign: '−' },
-                { y: BB.ORIGIN_Y + 12.65 * P, color: '#ef4444', sign: '+' },
-                { y: BB.ORIGIN_Y + 14.65 * P, color: '#2563eb', sign: '−' }
-            ];
-            for (const rs of railStripes) {
-                html += `<line x1="${r.x + 30}" y1="${rs.y}" x2="${r.x + r.w - 30}" y2="${rs.y}" stroke="${rs.color}" stroke-width="2.4" opacity="0.85"/>`;
-                html += `<text x="${r.x + 16}" y="${rs.y + 4}" text-anchor="middle" font-size="11" font-weight="800" fill="${rs.color}">${rs.sign}</text>`;
-                html += `<text x="${r.x + r.w - 16}" y="${rs.y + 4}" text-anchor="middle" font-size="11" font-weight="800" fill="${rs.color}">${rs.sign}</text>`;
-            }
-
-            // Column numbers (every 5 + 1 & 63)
-            for (let c = 1; c <= BB.COLS; c++) {
-                if (c === 1 || c === 63 || c % 5 === 0) {
-                    const x = BB.ORIGIN_X + (c - 1) * P;
-                    html += `<text x="${x}" y="${BB.ORIGIN_Y - 0.72 * P}" text-anchor="middle" font-size="8.2" font-family="monospace" font-weight="700" fill="#64748b">${c}</text>`;
-                    html += `<text x="${x}" y="${BB.ORIGIN_Y + 12.0 * P}" text-anchor="middle" font-size="8.2" font-family="monospace" font-weight="700" fill="#64748b">${c}</text>`;
+            for (const r of rects) {
+                const oy = r.originY;
+                // Plastic body
+                html += `<rect x="${r.x}" y="${r.y}" width="${r.w}" height="${r.h}" rx="12" fill="url(#board-body)" stroke="#cbd5e1" stroke-width="2" filter="url(#shadow-board)"/>`;
+                // Board badge
+                if (rects.length > 1) {
+                    html += `<text x="${r.x + 16}" y="${r.y - 8}" font-size="11" font-family="sans-serif" font-weight="700" fill="#475569">面包板 #${r.board + 1}</text>`;
                 }
-            }
+                // Center IC trench groove
+                const trenchY = oy + 5 * P;
+                html += `<rect x="${r.x + 14}" y="${trenchY - 6}" width="${r.w - 28}" height="24" rx="4" fill="#dfddd4" stroke="#cbc7bb" stroke-width="1"/>`;
 
-            // Row letters
-            for (const row of BB.MAIN_ROWS) {
-                const y = BB.ORIGIN_Y + BB.ROW_Y_IDX[row] * P + 3.2;
-                html += `<text x="${BB.ORIGIN_X - 20}" y="${y}" text-anchor="middle" font-size="8.5" font-family="monospace" font-weight="700" fill="#64748b">${row}</text>`;
-                html += `<text x="${BB.ORIGIN_X + (BB.COLS - 1) * P + 20}" y="${y}" text-anchor="middle" font-size="8.5" font-family="monospace" font-weight="700" fill="#64748b">${row}</text>`;
+                // Power rail color stripes
+                const railStripes = [
+                    { y: oy - 3.65 * P, color: '#ef4444', sign: '+' },
+                    { y: oy - 1.65 * P, color: '#2563eb', sign: '−' },
+                    { y: oy + 12.65 * P, color: '#ef4444', sign: '+' },
+                    { y: oy + 14.65 * P, color: '#2563eb', sign: '−' }
+                ];
+                for (const rs of railStripes) {
+                    html += `<line x1="${r.x + 30}" y1="${rs.y}" x2="${r.x + r.w - 30}" y2="${rs.y}" stroke="${rs.color}" stroke-width="2.4" opacity="0.85"/>`;
+                    html += `<text x="${r.x + 16}" y="${rs.y + 4}" text-anchor="middle" font-size="11" font-weight="800" fill="${rs.color}">${rs.sign}</text>`;
+                    html += `<text x="${r.x + r.w - 16}" y="${rs.y + 4}" text-anchor="middle" font-size="11" font-weight="800" fill="${rs.color}">${rs.sign}</text>`;
+                }
+
+                // Column numbers (every 5 + 1 & 63)
+                for (let c = 1; c <= BB.COLS; c++) {
+                    if (c === 1 || c === 63 || c % 5 === 0) {
+                        const x = BB.ORIGIN_X + (c - 1) * P;
+                        html += `<text x="${x}" y="${oy - 0.72 * P}" text-anchor="middle" font-size="8.2" font-family="monospace" font-weight="700" fill="#64748b">${c}</text>`;
+                        html += `<text x="${x}" y="${oy + 12.0 * P}" text-anchor="middle" font-size="8.2" font-family="monospace" font-weight="700" fill="#64748b">${c}</text>`;
+                    }
+                }
+
+                // Row letters
+                for (const row of BB.MAIN_ROWS) {
+                    const y = oy + BB.ROW_Y_IDX[row] * P + 3.2;
+                    html += `<text x="${BB.ORIGIN_X - 20}" y="${y}" text-anchor="middle" font-size="8.5" font-family="monospace" font-weight="700" fill="#64748b">${row}</text>`;
+                    html += `<text x="${BB.ORIGIN_X + (BB.COLS - 1) * P + 20}" y="${y}" text-anchor="middle" font-size="8.5" font-family="monospace" font-weight="700" fill="#64748b">${row}</text>`;
+                }
             }
 
             // Visual holes
@@ -6611,7 +7092,7 @@ int main(void)
                 const nearest = BB.xyToNearestMainHole(mousePt.x, mousePt.y, 80);
                 if (def && nearest) {
                     const cl = def.clampAnchor(nearest.col, nearest.row, state.placingRot, def.defaultProps);
-                    const ghost = { id: '__ghost__', type: state.placingType, col: cl.col, row: cl.row, rot: state.placingRot, props: Object.assign({}, def.defaultProps) };
+                    const ghost = { id: '__ghost__', type: state.placingType, board: nearest.board || 0, col: cl.col, row: cl.row, rot: state.placingRot, props: Object.assign({}, def.defaultProps) };
                     layerPreview.innerHTML = `<g opacity="0.6" pointer-events="none">${def.renderSVG(ghost, {}, false)}</g>`;
                     return;
                 }
@@ -6622,6 +7103,8 @@ int main(void)
         function updateModeHint() {
             stage.classList.toggle('mode-wire', state.toolMode === 'wire');
             stage.classList.toggle('mode-place', state.toolMode === 'place');
+            // Let clicks pass straight to components/wires in select mode (hover uses math lookup)
+            layerHolesHit.style.pointerEvents = state.toolMode === 'wire' ? 'auto' : 'none';
             if (state.toolMode === 'wire') {
                 modeHint.textContent = wireStartHole
                     ? `起点 ${wireStartHole} · 点击目标孔完成连线 (Esc取消)`
@@ -6691,15 +7174,13 @@ int main(void)
             if (def.rotatable) {
                 controls += `<button id="insp-rot" class="btn" style="height:26px;">旋转 (R)</button>`;
             }
-            if (comp.type !== 'stm32') {
-                controls += `<button id="insp-del" class="btn btn-danger" style="height:26px;">删除</button>`;
-            }
+            controls += `<button id="insp-del" class="btn btn-danger" style="height:26px;">删除</button>`;
 
             inspectorBar.classList.remove('hidden');
             inspectorBar.innerHTML = `
                 <div class="inspector-info">
                     <span class="inspector-title">${def.icon} ${def.name}</span>
-                    <span class="inspector-sub">锚点 ${comp.col}-${comp.row}</span>
+                    <span class="inspector-sub">板#${(comp.board || 0) + 1} · 锚点 ${comp.col}-${comp.row}</span>
                 </div>
                 <div class="inspector-controls">${controls}</div>
             `;
@@ -6784,7 +7265,7 @@ int main(void)
                 opts.onCircuitEdit();
             } else if (state.selected.kind === 'comp') {
                 const comp = state.components.find(c => c.id === state.selected.id);
-                if (!comp || comp.type === 'stm32') return;
+                if (!comp) return;
                 store.pushHistory();
                 state.components = state.components.filter(c => c.id !== comp.id);
                 state.selected = null;
@@ -6859,6 +7340,7 @@ int main(void)
                     const newComp = {
                         id: store.nextId(state.placingType),
                         type: state.placingType,
+                        board: nearest.board || 0,
                         col: cl.col,
                         row: cl.row,
                         rot: state.placingRot,
@@ -6917,9 +7399,10 @@ int main(void)
                 const comp = state.components.find(c => c.id === compEl.dataset.comp);
                 if (comp) {
                     state.selected = { kind: 'comp', id: comp.id };
-                    const p0 = BB.holeToXY(BB.makeMainHole(comp.col, comp.row));
+                    const p0 = BB.holeToXY(BB.makeMainHole(comp.col, comp.row, comp.board || 0));
                     draggingComp = {
                         id: comp.id,
+                        startBoard: comp.board || 0,
                         startCol: comp.col,
                         startRow: comp.row,
                         dx: p0 ? (boardPt.x - p0.x) : 0,
@@ -6955,8 +7438,10 @@ int main(void)
                     const nearest = BB.xyToNearestMainHole(boardPt.x - draggingComp.dx, boardPt.y - draggingComp.dy, 48);
                     if (nearest) {
                         const cl = def.clampAnchor(nearest.col, nearest.row, comp.rot, comp.props);
-                        if (cl.col !== comp.col || cl.row !== comp.row) {
+                        const nb = nearest.board || 0;
+                        if (cl.col !== comp.col || cl.row !== comp.row || nb !== (comp.board || 0)) {
                             if (!draggingComp.moved) { store.pushHistory(); draggingComp.moved = true; }
+                            comp.board = nb;
                             comp.col = cl.col;
                             comp.row = cl.row;
                             opts.onCircuitEdit();
@@ -7024,8 +7509,9 @@ int main(void)
                 layerComponents.querySelectorAll('.motor-rotor').forEach(el => {
                     const id = el.dataset.motor;
                     const st = lastNetlist.componentStates[id];
-                    if (st && st.duty > 0.02) {
-                        motorAngles[id] = ((motorAngles[id] || 0) + st.duty * 540 * dt) % 360;
+                    const spd = st && typeof st.speed === 'number' ? st.speed : 0;
+                    if (Math.abs(spd) > 0.03) {
+                        motorAngles[id] = ((motorAngles[id] || 0) + spd * 720 * dt) % 360;
                         const tf = el.getAttribute('transform') || '';
                         const m = /translate\(([^)]+)\)/.exec(tf);
                         if (m) el.setAttribute('transform', `translate(${m[1]}) rotate(${motorAngles[id].toFixed(1)})`);
@@ -7057,6 +7543,7 @@ int main(void)
 
         return {
             refresh,
+            rebuildBoard: () => { renderStaticBoard(); refresh(lastNetlist, lastMcu); },
             paintOledCanvases,
             fitView,
             zoomIn: () => zoomAt(1.18),
@@ -7077,7 +7564,7 @@ int main(void)
 })(window);
 
 </script>
-    <script>
+<script>
 (function (global) {
     'use strict';
 
@@ -7415,7 +7902,7 @@ int main(void)
 })(window);
 
 </script>
-    <script>
+<script>
 (function (global) {
     'use strict';
 
@@ -7471,10 +7958,6 @@ int main(void)
             btn.dataset.place = def.type;
             btn.innerHTML = `<span class="tool-emoji">${def.icon}</span><span class="tool-label">${def.shortName}</span><span class="tool-sub">${def.sub}</span>`;
             btn.onclick = () => {
-                if (def.type === 'stm32' && state.components.some(c => c.type === 'stm32')) {
-                    showToast('面包板上已有一块 STM32 最小系统板', 'warn');
-                    return;
-                }
                 state.toolMode = 'place';
                 state.placingType = def.type;
                 state.placingRot = 0;
@@ -7483,6 +7966,17 @@ int main(void)
             };
             target.appendChild(btn);
         });
+
+        // Add "添加面包板" quick button inside core toolbox
+        const coreBox = document.getElementById('palette-core');
+        if (coreBox) {
+            const addBbBtn = document.createElement('button');
+            addBbBtn.id = 'tool-add-board';
+            addBbBtn.className = 'tool-item';
+            addBbBtn.innerHTML = '<span class="tool-emoji">➕</span><span class="tool-label">添加面包板</span><span class="tool-sub">最多 3 块拼接</span>';
+            addBbBtn.onclick = () => addBreadboard();
+            coreBox.appendChild(addBbBtn);
+        }
 
         function syncToolButtons() {
             document.getElementById('tool-select').classList.toggle('active', state.toolMode === 'select');
@@ -7574,6 +8068,33 @@ int main(void)
             document.getElementById('btn-stop').disabled = !state.simRunning;
             document.getElementById('btn-undo').disabled = state.undoStack.length === 0;
             document.getElementById('btn-redo').disabled = state.redoStack.length === 0;
+            const addBtn = document.getElementById('btn-add-board');
+            const rmBtn = document.getElementById('btn-remove-board');
+            if (addBtn) addBtn.disabled = state.boardCount >= NS.Breadboard.MAX_BOARDS;
+            if (rmBtn) rmBtn.disabled = state.boardCount <= 1;
+        }
+
+        function addBreadboard() {
+            if (state.boardCount >= NS.Breadboard.MAX_BOARDS) {
+                showToast(`最多支持 ${NS.Breadboard.MAX_BOARDS} 块面包板`, 'warn');
+                return;
+            }
+            store.setBoardCount(state.boardCount + 1);
+            canvasUI.rebuildBoard();
+            canvasUI.fitView();
+            updateRunButtons();
+            recomputeNetlistAndRender(true);
+            showToast(`已添加面包板 #${state.boardCount}`, 'ok');
+        }
+
+        function removeBreadboard() {
+            if (state.boardCount <= 1) return;
+            store.setBoardCount(state.boardCount - 1);
+            canvasUI.rebuildBoard();
+            canvasUI.fitView();
+            updateRunButtons();
+            recomputeNetlistAndRender(true);
+            showToast(`已移除副面包板，当前共 ${state.boardCount} 块`, 'ok');
         }
 
         function recomputeNetlistAndRender(alsoCheckCode) {
@@ -7605,6 +8126,11 @@ int main(void)
             mcu.syncNetlist(lastNetlist);
             const codeRes = NS.STM32Runtime.compileAndCheck(state.code, state);
             const allDiags = [...lastNetlist.diagnostics, ...codeRes.diagnostics];
+
+            // Warn if no STM32 minimal system board is placed
+            if (!state.components.some(c => c.type === 'stm32')) {
+                allDiags.push({ severity: 'warning', source: 'hw', message: '面包板上尚未放置 STM32 最小系统板，请从左侧「核心控制」添加后再连接测试。' });
+            }
 
             // Cross-check OLED wiring specifically
             const callsOled = /\bOLED_Init\s*\(/.test(state.code);
@@ -7673,6 +8199,7 @@ int main(void)
             stopSimulation();
             store.loadPreset(id, true);
             presetSel.value = state.activePresetId;
+            canvasUI.rebuildBoard();
             editorUI.setCode(state.code);
             const p = NS.PRESETS.find(x => x.id === state.activePresetId);
             editorUI.renderGuide(p);
@@ -7695,11 +8222,15 @@ int main(void)
             else { mcu.stop(); recomputeNetlistAndRender(false); showToast('状态已复位'); }
         };
         document.getElementById('btn-undo').onclick = () => {
-            if (store.undo()) { editorUI.setCode(state.code); recomputeNetlistAndRender(true); updateRunButtons(); }
+            if (store.undo()) { canvasUI.rebuildBoard(); editorUI.setCode(state.code); recomputeNetlistAndRender(true); updateRunButtons(); }
         };
         document.getElementById('btn-redo').onclick = () => {
-            if (store.redo()) { editorUI.setCode(state.code); recomputeNetlistAndRender(true); updateRunButtons(); }
+            if (store.redo()) { canvasUI.rebuildBoard(); editorUI.setCode(state.code); recomputeNetlistAndRender(true); updateRunButtons(); }
         };
+        const btnAddBb = document.getElementById('btn-add-board');
+        if (btnAddBb) btnAddBb.onclick = addBreadboard;
+        const btnRmBb = document.getElementById('btn-remove-board');
+        if (btnRmBb) btnRmBb.onclick = removeBreadboard;
         document.getElementById('btn-mute').onclick = (e) => {
             state.muted = !state.muted;
             e.currentTarget.textContent = state.muted ? '🔇' : '🔊';
@@ -7737,9 +8268,11 @@ int main(void)
                 try {
                     stopSimulation();
                     store.importJSON(String(reader.result));
+                    canvasUI.rebuildBoard();
                     editorUI.setCode(state.code);
                     recomputeNetlistAndRender(true);
                     canvasUI.fitView();
+                    updateRunButtons();
                     showToast('工程导入成功', 'ok');
                 } catch (err) {
                     showToast('导入失败：' + err.message, 'err');
@@ -7782,10 +8315,10 @@ int main(void)
             else if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); canvasUI.deleteSelected(); }
             else if ((e.ctrlKey || e.metaKey) && e.key === 'z') {
                 e.preventDefault();
-                if (store.undo()) { editorUI.setCode(state.code); recomputeNetlistAndRender(true); updateRunButtons(); }
+                if (store.undo()) { canvasUI.rebuildBoard(); editorUI.setCode(state.code); recomputeNetlistAndRender(true); updateRunButtons(); }
             } else if ((e.ctrlKey || e.metaKey) && (e.key === 'y' || (e.shiftKey && e.key === 'Z'))) {
                 e.preventDefault();
-                if (store.redo()) { editorUI.setCode(state.code); recomputeNetlistAndRender(true); updateRunButtons(); }
+                if (store.redo()) { canvasUI.rebuildBoard(); editorUI.setCode(state.code); recomputeNetlistAndRender(true); updateRunButtons(); }
             }
         });
 
@@ -7952,6 +8485,49 @@ int main(void)
             for (let i = 0; i < fb.length; i++) if (fb[i]) lit++;
             m.stop();
             assert('对射红外 EXTI14 中断计次', lit > 200, `litPixels=${lit}`);
+        }
+
+        // 9. Verify TB6612FNG DC motor preset drives motor CW (+60%) on startup
+        {
+            const p = NS.PRESETS.find(x => x.id === 'tb6612_motor');
+            const m = NS.STM32Runtime.createRuntime({});
+            const cc = NS.STM32Runtime.compileAndCheck(p.code, p);
+            m.syncNetlist(NS.NetlistSolver.solve(p, m));
+            m.start(cc.ast);
+            await new Promise(r => setTimeout(r, 120));
+            const nl = NS.NetlistSolver.solve(p, m);
+            const spd = nl.componentStates.motor1?.speed ?? 0;
+            const tbSt = nl.componentStates.tb1;
+            m.stop();
+            assert('TB6612 电机驱动正转调速 (+60%)', tbSt?.powered && tbSt?.standby && spd > 0.4,
+                `powered=${tbSt?.powered}, standby=${tbSt?.standby}, speed=${spd.toFixed(2)}`);
+        }
+
+        // 10. Verify multi-breadboard cross-board wiring propagates 3.3V
+        {
+            const prevBC = NS.Breadboard.getBoardCount();
+            NS.Breadboard.setBoardCount(2);
+            const m = NS.STM32Runtime.createRuntime({});
+            const nl = NS.NetlistSolver.solve({
+                components: [{ id: 's', type: 'stm32', board: 0, col: 10, row: 'c', rot: 0, props: {} }],
+                wires: [{ id: 'wx', from: 'C10-b', to: 'B1:C10-b', color: '#ef4444' }]
+            }, m);
+            const v2 = nl.holeVoltage('B1:C10-a');
+            NS.Breadboard.setBoardCount(prevBC);
+            assert('多面包板跨板飞线导通 (3.3V)', typeof v2 === 'number' && Math.abs(v2 - 3.3) < 0.1,
+                `B1:C10-a=${typeof v2 === 'number' ? v2.toFixed(2) + 'V' : 'null'}`);
+        }
+
+        // 11. Verify deleting & re-adding STM32 board works cleanly
+        {
+            const saved = JSON.parse(JSON.stringify(state.components));
+            state.components = state.components.filter(c => c.type !== 'stm32');
+            const m = NS.STM32Runtime.createRuntime({});
+            const nlEmpty = NS.NetlistSolver.solve(state, m);
+            const okEmpty = !nlEmpty.hasShortCircuit && state.components.every(c => c.type !== 'stm32');
+            state.components = saved;
+            assert('STM32 最小系统板可删除与重新添加', okEmpty && state.components.some(c => c.type === 'stm32'),
+                `okEmpty=${okEmpty}`);
         }
 
         const passed = results.filter(r => r.ok).length;
